@@ -120,9 +120,12 @@ FILES = [
     ("docs/gen_source_part.py", "python",
      "文档生成器：写 docs/source-full.md 源码全录 + PROJECT.md 第 5 章索引与第 9 章行号表",
      "新增受控文件时在 FILES 列表补一条；第 9 章行号自动抓取，无需手改"),
+    ("tools/trim_changelog.py", "python",
+     "更新日志裁剪：docs/CHANGELOG.md 只保留最近 3 版，超出的段落归档到 docs/CHANGELOG-archive.md",
+     "按标题去重、按版本倒序；CI 与 bump_version.py 自动调用，归档文件顺序勿手改"),
     ("docs/CHANGELOG.md", "markdown",
-     "全部历史版本记录（v1.8.14 → v1.4.0 → 继承 fwmanager v1.3.33），GitHub Release body 的来源",
-     "段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节"),
+     "最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源",
+     "段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪"),
     ("docs/istore-publish.md", "markdown",
      "iStore 上架与自动发版说明：一次性 Secret 配置、日常发版流程、本地出包、常见问题",
      "与 README「构建与发版」章节互补，改动流水线时两边同步"),
@@ -134,7 +137,7 @@ FILES = [
      "新增构建输出目录时同步补一条"),
     ("README.md", "markdown",
      "用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志",
-     "L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md，本文件只留最近一版摘要"),
+     "L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要"),
 ]
 
 CH5_BEGIN = "## 第 5 章 源码索引（全录见 docs/source-full.md）"

@@ -2,7 +2,7 @@
 """版本号一键升级（v1.8.22）。
 
 版本号唯一来源：files/usr/sbin/netmanager 的 PLUGIN_VERSION="x.y.z"
-本脚本把它改成新版本，并同步 README 顶部的展示行，然后重生成 docs/source-full.md 与 PROJECT.md 索引。
+本脚本把它改成新版本，并同步 README 顶部的展示行，然后裁剪更新日志（只留最近 3 版）并重生成 docs/source-full.md 与 PROJECT.md 索引。
 
 用法：python tools/bump_version.py 1.8.22
 （页面页脚、设置页版本、install.sh 横幅、CI 打包都直接读 PLUGIN_VERSION，无需再逐处改）
@@ -40,6 +40,8 @@ def main() -> int:
     README.write_text(rd, encoding="utf-8", newline="\n")
 
     print(f"✓ PLUGIN_VERSION={new}  README 版本行已同步")
+    # v1.8.25：更新日志固定保留最近 3 版，超出的自动挪到 docs/CHANGELOG-archive.md
+    subprocess.run([sys.executable, str(ROOT / "tools/trim_changelog.py")], cwd=ROOT, check=False)
     subprocess.run([sys.executable, str(ROOT / "docs/gen_source_part.py")], cwd=ROOT, check=False)
     print("下一步：补 docs/CHANGELOG.md 的 v%s 段落后提交（CI 会按 PLUGIN_VERSION 打 tag）" % new)
     return 0

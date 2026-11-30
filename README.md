@@ -1,6 +1,6 @@
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.8.24
+> 版本：v1.8.25
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -114,7 +114,8 @@ luci-app-netmanager/
 │   ├── prune-history.yml                     # 手动清理历史版本（可改保留数量 / 预演）
 │   └── extract_changelog.awk                 # Release body 提取脚本
 ├── docs/
-│   ├── CHANGELOG.md                          # 全部历史版本记录（Release body 的来源）
+│   ├── CHANGELOG.md                          # 最近 3 版更新日志（Release body 的来源，CI 自动裁剪）
+│   ├── CHANGELOG-archive.md                  # 更早版本归档（被 CHANGELOG 挤出后自动挪进来）
 │   ├── istore-publish.md                     # iStore 上架/自动发版配置说明（一次性 Secret + 日常流程）
 │   ├── source-full.md                        # 源码全录（自动生成，对应 PROJECT.md 第 5 章索引）
 │   └── gen_source_part.py                    # 生成 source-full.md + PROJECT.md 第 5/9 章
@@ -186,13 +187,13 @@ VERSION=1.8.14 RELEASE=1 FILES=files OUT=dist bash tools/build_apk.sh
 
 ### 发版（push main 一条链路到底）
 
-1. 一条命令升版本：`python tools/bump_version.py 1.8.22`——它把**唯一权威源** `files/usr/sbin/netmanager` 的 `PLUGIN_VERSION`（L15）改掉，并同步 README 头部展示行、重生成 `docs/source-full.md` 与 PROJECT 索引。页面页脚、设置页「当前版本」、`install.sh` 横幅、CI 打包都运行时读取这一个值，不再逐处写死
-2. （可选）在 [`docs/CHANGELOG.md`](docs/CHANGELOG.md) 顶部手写 `### vX.Y.Z (日期)` 小节——**忘写不会阻塞发版**：CI 会按 `git log` 自动补一节（提交即带 `[skip ci]`，不会触发二次发版），Release body 照样有内容；手写的版本优先，CI 不覆盖已有段落
+1. 一条命令升版本：`python tools/bump_version.py 1.8.25`——它把**唯一权威源** `files/usr/sbin/netmanager` 的 `PLUGIN_VERSION`（L15）改掉，并同步 README 头部展示行、把更新日志裁到最近 3 版、重生成 `docs/source-full.md` 与 PROJECT 索引。页面页脚、设置页「当前版本」、`install.sh` 横幅、CI 打包都运行时读取这一个值，不再逐处写死
+2. （可选）在 [`docs/CHANGELOG.md`](docs/CHANGELOG.md) 顶部手写 `### vX.Y.Z (日期)` 小节——**忘写不会阻塞发版**：CI 会按 `git log` 自动补一节（提交即带 `[skip ci]`，不会触发二次发版），Release body 照样有内容；手写的版本优先，CI 不覆盖已有段落。补完后 CI 自动把超过 3 版的部分挪进 `docs/CHANGELOG-archive.md` 并提交
 3. `git push origin main`
-4. `build.yml`：从 `PLUGIN_VERSION` 读版本（取不到才回退 README）→ `sh -n` / `luac -p` 门禁 → 打 `tar.gz` → 打 tag → 发 Release（tag 已存在则整条跳过，可手动 `workflow_dispatch` 勾 `force`）
+4. `build.yml`：从 `PLUGIN_VERSION` 读版本（取不到才回退 README）→ `sh -n` / `luac -p` 门禁 → 补/裁更新日志 → 打 `tar.gz` → 打 tag → 发 Release（body 只有版本号 + 本版更新说明，不再堆功能清单；关闭自动生成的 release notes。tag 已存在则整条跳过，可手动 `workflow_dispatch` 勾 `force`）
 5. `publish-istore.yml`（Release published 事件触发）：构建 `ipk` + `apk` → 上传为 Release 资产 → 自动向 `istoreos/istore-repo`（base `pending`）与 `istoreos/openwrt-app-meta`（base `main`）提 PR
 6. 官方合并 `pending` 后，上游 `ci-pending.yml` 会把包 cherry-pick 到 main、删同名旧包、刷新索引，软件中心即更新
-7. 发版末尾自动清理历史：`tools/prune_history.sh` 只保留版本号最高的 10 个 Tag 与 Release，更早的连 Release 带 tag 一起删（按版本号排序，不是按发布时间；`docs/CHANGELOG.md` 里的文字记录不受影响）
+7. 发版末尾自动清理历史：`tools/prune_history.sh` 只保留版本号最高的 10 个 Tag 与 Release，更早的连 Release 带 tag 一起删（按版本号排序，不是按发布时间；版本文字记录不受影响——最近 3 版在 `docs/CHANGELOG.md`，更早在 `docs/CHANGELOG-archive.md`）
 
 ### 版本历史保留策略
 
@@ -414,36 +415,23 @@ IPv4（每行一个 CIDR）：
 
 ## 更新日志
 
-完整历史版本记录（v1.8.17 → v1.4.0 → 继承 fwmanager v1.3.33）已归档到 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，`build.yml` 从那里提取当前版本段落作为 GitHub Release body。
+**更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.8.23（2026-11-27）**
+**最近一版：v1.8.25（2026-11-30）**
+
+- **Release 页只放更新说明**：`build.yml` 的 body 精简成「版本号 + 当前版本日志」，去掉功能清单/安装方法/命令行用法，并关闭 GitHub 自动生成的 release notes（不再混入 Contributors 列表）
+- **更新日志固定 3 版**：新增 `tools/trim_changelog.py`，超过 3 版的历史段落自动挪到 `docs/CHANGELOG-archive.md`（按版本倒序、按标题去重、可重复执行，不丢历史）
+- **自动化闭环**：CI 补完更新日志后自动裁剪、有变化就提交（`[skip ci]`）；`tools/bump_version.py` 升版时也会顺手裁剪，发版只需「bump + 写一段日志 + push」
+
+**v1.8.24（2026-11-30）**
+
+- **修复 25.12 上「静态IP分配」「上网设置」报 `module 'uci' not found`（issue #4）**：CBI 页面里 `require "uci"` 依赖的是 `libuci-lua` 提供的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它；apk / ipk 依赖清单已补上该包，安装时自动补齐，脚本手装的需先 `apk add libuci-lua`
+- **README 补「运行依赖」段**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「tar.gz 脚本手装需自备」
+
+**v1.8.23（2026-11-27）**
 
 - **概览 IPv6 文案澄清**：`WAN IPv6` 行改标为「运营商 IA_NA /64」，`PD 前缀` 行标注「IA_PD 委派给内网」，说明文字明确两者是运营商两套独立分配、不同段属正常，避免被误读成显示错误
 
-**v1.8.22（2026-11-27）**
-
-- **版本号去写死**：新增 `ver.htm`，页脚与设置页版本运行时从 `netmanager` 的 `PLUGIN_VERSION` 读取；`install.sh` 横幅、CI 打包也改成读同一个值，发版不再需要逐处改页面
-- **新增 `tools/bump_version.py`**：一条命令升版本（改 `PLUGIN_VERSION` + README 展示行 + 重生成源码全录），避免漏改
-
-**v1.8.21（2026-11-27）**
-
-- **CBI 页面（上网设置 / 静态IP分配）左上角对齐修正**：这两页少了自绘页面那层 `.netmanager-container`（`max-width:1200px; margin:0 auto; padding:16px`），卡片直接铺满、左边顶到屏幕边；现在搬迁脚本先建这层容器再放内容，横向起点与其它页面一致
-- **修复 CBI 页面导航少一项**：“上网设置 / 静态IP分配”原来用 `cbi_nav.htm` 里另一份硬编码菜单（漏了 IP过滤），现在改为 include 同一份 `nav.htm`，全插件只有一处菜单定义
-- **iStore 自动 PR 修好固定分支复用**：改分支原来走「删分支再建分支」，GitHub 会把旧 PR 判成已关闭、每个版本新开一个；改成 `PATCH ref` 强推后 PR 不再被关
-
-**v1.8.20（2026-11-27）**
-- **系统概览 IPv6 显示修正**：`WAN IPv6` 改为按 WAN 设备（含 pppoe-wan）逐口取 `scope global` 的**完整地址**（之前抓到的是 br-lan 的 GUA，短地址且不对口）
-- **PD 前缀长度修正**：改为读 wan6 的 DHCPv6-PD 委派结果（`ubus ipv6-prefix` 的 address/mask），不再从 br-lan 的静态 `/64` 路由倒推；前缀长度与 `ip6assign` 一致（本例 /60）。WAN 的 /64 与 PD 前缀分属运营商不同地址池，**本来就不要求同段**，页面已加说明
-- **DNS 显示重做**：拆成「WAN 上游 DNS」「LAN 下发 DNS」两组，各自分 IPv4 / IPv6 两行，长地址自动换行；来源按 `resolv.conf.auto` 的接口分块解析，缺省回落到 `dnssettings` 的 dns1/dns2 与 `dhcp.lan.dhcp_option` / `dhcp.lan.dns`
-- **README 增加界面预览 GIF**：用真实视图源码 + 示例数据离线渲染（`198.51.100.x` / `2001:db8::/32`），不含真实 IP、IPv6、域名等隐私信息
-
-**v1.8.19（2026-11-27）**
-
-- **新增「IP过滤」一级页面**：中国IPv4访问限制、中国IPv6访问限制、手动黑名单（IPv4/IPv6）、手动白名单（IPv4/IPv6）从设置页挪出，集中到顶部导航的「IP过滤」页，页内用 4 个子页签切换（样式与顶部导航一致，圆点颜色对应区块边框色），刷新后记住上次所在页签；设置页只保留工具类配置
-- **修复端口转发「命中数」恒为 0**：fw4 把 redirect 规则放在 `dstnat_wan` / `dstnat_lan` / `upnp_prerouting` 等子链，原来只读主链 `dstnat`（里面只有 jump），计数器一个都拿不到；现在整表读 `inet fw4` 并按 family + 协议匹配端口，同端口的 tcp/udp 规则命中数求和；IPv6 直连放行规则改按 fw4 规则名（`Allow-IPv6-<端口>-<协议>`）统计
-- **新增手动白名单（IPv4/IPv6 双栈）**：`netmanager whitelist add 203.0.113.0/24` / `2001:db8::/32`，设置页同样有输入框与列表；实现是把条目并进 `china_v4` / `china_v6` 集合，等于给中国IP限制加一份人工允许列表（不受 china.txt 订阅更新影响）
-- **持久化自愈**：条目存 `/etc/netmanager/whitelist_v4.list`、`whitelist_v6.list`，重启/WAN 重连/china 列表更新/备份恢复后都会重新并入集合；删条目立刻从集合移除
-- **修复上级光猫/网关访问不到路由器**（v1.8.16 延续）：自动放行 WAN 口同网段来源，「放行上级网关」可在设置页开关
 
 ## 许可证
 

@@ -382,7 +382,7 @@ dnssettings-apply.sh 执行流程：
 | §5.21 | `files/etc/hotplug.d/iface/95-netmanager-china` | 30 行 | WAN 上线热插拔：接口 up 时重应用过滤与黑名单（自愈） | 编号 95 保证在 fw4 默认 hotplug 之后执行 |
 | §5.22 | `files/etc/hotplug.d/iface/96-netmanager-v6sync` | 62 行 | WAN 上线热插拔：同步 IPv6 转发目标（前缀变化跟随） | 与 */10 cron 兜底互补，两者都要保留 |
 | §5.23 | `install.sh` | 148 行 | 一键安装脚本：7 步安装（复制文件/权限/符号链接/init/cron），支持 SKIP_UHTTPD_RESTART | 版本号登记处 2、3；新增安装产物须三处同步（install.sh / uninstall / files/） |
-| §5.24 | `.github/workflows/build.yml` | 281 行 | CI：push main 时从 README 提版本 → 语法门禁 → 打 tar.gz → 打 tag → 发 Release（body 取自更新日志） | tag 已存在则整条跳过；重发同版本用 workflow_dispatch 勾 force |
+| §5.24 | `.github/workflows/build.yml` | 219 行 | CI：push main 时从 README 提版本 → 语法门禁 → 打 tar.gz → 打 tag → 发 Release（body 取自更新日志） | tag 已存在则整条跳过；重发同版本用 workflow_dispatch 勾 force |
 | §5.25 | `.github/workflows/publish-istore.yml` | 118 行 | CI：Release 发布后构建 ipk/apk、上传 Release 资产、自动向 istoreos/istore-repo（pending）与 openwrt-app-meta（main）提 PR | 依赖 ISTORE_TOKEN；未配置只构建不提 PR；支持 dry_run/version/release 三个手动入参 |
 | §5.26 | `.github/workflows/extract_changelog.awk` | 18 行 | Release body 提取脚本：从 docs/CHANGELOG.md 取出指定版本段落 | 注释里的版本号是历史记录，勿改 |
 | §5.27 | `tools/build_ipk.py` | 152 行 | 打 ipk 工具：固定 mtime、目录 755/文件 644、脚本可执行位，产出 tar.gz 外壳的 _all.ipk | iStore CI 只认 tar.gz 外壳（ar 格式判 invalid）；支持 --version/--release/--files/--out |
@@ -390,12 +390,13 @@ dnssettings-apply.sh 执行流程：
 | §5.29 | `tools/publish_istore.sh` | 187 行 | 上架 PR 工具：blob→tree(base_tree 取上游 pending/main)→commit→ref→PR，幂等（同 head 有 open PR 则跳过） | GH_TOKEN 走 ISTORE_TOKEN；DRY_RUN=1 干跑；请求体走 stdin，避免 argv 过长 |
 | §5.30 | `tools/ensure_changelog.py` | 146 行 | 发布兜底：docs/CHANGELOG.md 缺当前版本段落时，按 git log 自动补一节（已存在则不动） | CI 在 syntax gate 后调用；自动补的提交带 `[skip ci]`，避免二次触发发版；纯 docs/ci 提交默认不进 body |
 | §5.31 | `istore/app-meta/Makefile` | 17 行 | 软件中心卡片元数据模板：META_TITLE/DESCRIPTION/AUTHOR/DEPENDS/TAGS/LUCI_ENTRY/WEBSITE + PKG_VERSION/PKG_RELEASE | PKG_VERSION/PKG_RELEASE 由 publish 脚本 sed 注入，勿写死；末尾 include ../../meta.mk |
-| §5.32 | `docs/gen_source_part.py` | 316 行 | 文档生成器：写 docs/source-full.md 源码全录 + PROJECT.md 第 5 章索引与第 9 章行号表 | 新增受控文件时在 FILES 列表补一条；第 9 章行号自动抓取，无需手改 |
-| §5.33 | `docs/CHANGELOG.md` | 441 行 | 全部历史版本记录（v1.8.14 → v1.4.0 → 继承 fwmanager v1.3.33），GitHub Release body 的来源 | 段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节 |
-| §5.34 | `docs/istore-publish.md` | 51 行 | iStore 上架与自动发版说明：一次性 Secret 配置、日常发版流程、本地出包、常见问题 | 与 README「构建与发版」章节互补，改动流水线时两边同步 |
-| §5.35 | `.gitattributes` | 15 行 | git 属性：强制文本文件 LF（路由器 BusyBox ash 不能吃 CRLF） | 二进制文件单独标注；CRLF 警告可忽略 |
-| §5.36 | `.gitignore` | 12 行 | 忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来 | 新增构建输出目录时同步补一条 |
-| §5.37 | `README.md` | 450 行 | 用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志 | L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md，本文件只留最近一版摘要 |
+| §5.32 | `docs/gen_source_part.py` | 319 行 | 文档生成器：写 docs/source-full.md 源码全录 + PROJECT.md 第 5 章索引与第 9 章行号表 | 新增受控文件时在 FILES 列表补一条；第 9 章行号自动抓取，无需手改 |
+| §5.33 | `tools/trim_changelog.py` | 105 行 | 更新日志裁剪：docs/CHANGELOG.md 只保留最近 3 版，超出的段落归档到 docs/CHANGELOG-archive.md | 按标题去重、按版本倒序；CI 与 bump_version.py 自动调用，归档文件顺序勿手改 |
+| §5.34 | `docs/CHANGELOG.md` | 20 行 | 最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源 | 段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪 |
+| §5.35 | `docs/istore-publish.md` | 51 行 | iStore 上架与自动发版说明：一次性 Secret 配置、日常发版流程、本地出包、常见问题 | 与 README「构建与发版」章节互补，改动流水线时两边同步 |
+| §5.36 | `.gitattributes` | 15 行 | git 属性：强制文本文件 LF（路由器 BusyBox ash 不能吃 CRLF） | 二进制文件单独标注；CRLF 警告可忽略 |
+| §5.37 | `.gitignore` | 12 行 | 忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来 | 新增构建输出目录时同步补一条 |
+| §5.38 | `README.md` | 438 行 | 用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志 | L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要 |
 
 > 需要看某个文件的完整内容或某段实现，直接翻 [`docs/source-full.md`](source-full.md) 对应 §5.x 小节；
 > 想知道命令/函数在源码里的行号，见第 9 章（同样是自动抓取）。
