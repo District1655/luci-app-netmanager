@@ -1,6 +1,6 @@
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.8.23
+> 版本：v1.8.24
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -25,6 +25,8 @@
 | 任意（含未适配架构 / 开发机） | `.tar.gz` | 解压后 `sh install.sh` 脚本安装 |
 
 三种方式装完效果一致（菜单「网络管理」，入口 `/cgi-bin/luci/admin/netmanager`）。包均随 Release 发布，文件名带版本与 release 号。
+
+**运行依赖**：本插件是 Lua 版 LuCI 页面，25.12+（ucode LuCI）必须要有 `luci-compat`（会连带 `luci-lua-runtime`）和 `libuci-lua`，否则 controller 注册不上（`No page is registered`）或 CBI 页报 `module 'uci' not found`。`.apk` / `.ipk` 的依赖清单已声明这两个包，正常安装会自动补齐；用 `.tar.gz` + `install.sh` 手动装的，请先执行 `apk add luci-compat libuci-lua`（opkg 系统换成 `opkg install`）。
 
 ---
 

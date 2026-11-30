@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.8.23"
+PLUGIN_VERSION="1.8.24"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -10628,7 +10628,7 @@ def build(version, src, out_dir, release):
     control = (
         "Package: %s\n"
         "Version: %s-r%s\n"
-        "Depends: libc, luci-base, luci-compat, nftables-json, curl, ca-bundle, jsonfilter\n"
+        "Depends: libc, luci-base, luci-compat, libuci-lua, nftables-json, curl, ca-bundle, jsonfilter\n"
         "Section: luci\n"
         "Priority: optional\n"
         "Architecture: all\n"
@@ -10753,7 +10753,7 @@ rm -f "$OUTFILE"
     -I origin:$PKG \
     -I maintainer:District1655 \
     -I url:https://github.com/District1655/luci-app-netmanager \
-    -I "depends:libc luci-base luci-compat nftables-json curl ca-bundle jsonfilter" \
+    -I "depends:libc luci-base luci-compat libuci-lua nftables-json curl ca-bundle jsonfilter" \
     -I provides:$PKG-any \
     -s post-install:/tmp/nm-post-install.sh \
     -s pre-deinstall:/tmp/nm-pre-deinstall.sh \
@@ -11479,7 +11479,7 @@ if __name__ == "__main__":
 ### 5.33 docs/CHANGELOG.md
 
 - **用途**：全部历史版本记录（v1.8.14 → v1.4.0 → 继承 fwmanager v1.3.33），GitHub Release body 的来源
-- **规模**：437 行
+- **规模**：441 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节
 
 ```markdown
@@ -11491,6 +11491,10 @@ if __name__ == "__main__":
 > `README.md` 只保留「最近一版要点 + 指向本文件的链接」。
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
+
+### v1.8.24 (2026-11-30)
+- **修复 25.12 上打开「静态IP分配」/「上网设置」报 `module 'uci' not found`（issue #4）**：25.12 起 LuCI 默认镜像不带 Lua 运行时，装了 `luci-compat` 后 controller 能注册，但 CBI 模型里 `require "uci"` 依赖的是 Lua 的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它——于是打开任何 CBI 页都会在 `ucodebridge.lua` 抛 `module 'uci' not found`。修复方式是把 `libuci-lua` 写进包依赖：`.apk`（`tools/build_apk.sh`）与 `.ipk`（`tools/build_ipk.py`）的 Depends 都补上，`apk`/`opkg` 安装时自动从源里拉。用 `.tar.gz` 脚本手装的，需先手动 `apk add libuci-lua`。
+- **README 补「运行依赖」说明**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「脚本手装需自备」。
 
 ### v1.8.23 (2026-11-27)
 - **系统概览 IPv6 文案澄清（显示逻辑未改）**：`WAN IPv6（全局地址）` 改标为「WAN IPv6 地址（运营商 IA_NA /64）」，`PD 前缀` 改标为「PD 前缀（IA_PD 委派给内网）」，说明文字写明两者是运营商两套独立分配、前缀不同段属正常，本页显示的是接口真实地址、不由 PD 推算。真机核对：`pppoe-wan` 上 `inet6 .../64 scope global` 与 `ubus network.interface.wan6` 的 `ipv6-prefix`（/60，`assigned.lan` 同段）确实不同段，页面数值无误。
@@ -12015,7 +12019,7 @@ VERSION=1.8.14 RELEASE=1 OUT=dist bash tools/build_apk.sh
 ### 5.36 .gitignore
 
 - **用途**：忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来
-- **规模**：7 行
+- **规模**：12 行
 - **维护要点**：新增构建输出目录时同步补一条
 
 ```text
@@ -12026,6 +12030,11 @@ docs/source_part.md
 *.ipk
 *.apk
 dist/
+# trae-context 本地上下文记忆（不入库）
+.trae-context/
+
+# Trae 本地规则/设置（不入库）
+.trae/
 
 
 ```
@@ -12033,13 +12042,13 @@ dist/
 ### 5.37 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：448 行
+- **规模**：450 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md，本文件只留最近一版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.8.23
+> 版本：v1.8.24
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -12064,6 +12073,8 @@ dist/
 | 任意（含未适配架构 / 开发机） | `.tar.gz` | 解压后 `sh install.sh` 脚本安装 |
 
 三种方式装完效果一致（菜单「网络管理」，入口 `/cgi-bin/luci/admin/netmanager`）。包均随 Release 发布，文件名带版本与 release 号。
+
+**运行依赖**：本插件是 Lua 版 LuCI 页面，25.12+（ucode LuCI）必须要有 `luci-compat`（会连带 `luci-lua-runtime`）和 `libuci-lua`，否则 controller 注册不上（`No page is registered`）或 CBI 页报 `module 'uci' not found`。`.apk` / `.ipk` 的依赖清单已声明这两个包，正常安装会自动补齐；用 `.tar.gz` + `install.sh` 手动装的，请先执行 `apk add luci-compat libuci-lua`（opkg 系统换成 `opkg install`）。
 
 ---
 

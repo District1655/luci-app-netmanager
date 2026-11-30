@@ -66,7 +66,7 @@ rm -f "$OUTFILE"
     -I origin:$PKG \
     -I maintainer:District1655 \
     -I url:https://github.com/District1655/luci-app-netmanager \
-    -I "depends:libc luci-base luci-compat nftables-json curl ca-bundle jsonfilter" \
+    -I "depends:libc luci-base luci-compat libuci-lua nftables-json curl ca-bundle jsonfilter" \
     -I provides:$PKG-any \
     -s post-install:/tmp/nm-post-install.sh \
     -s pre-deinstall:/tmp/nm-pre-deinstall.sh \

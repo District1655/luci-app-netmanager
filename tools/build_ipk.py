@@ -104,7 +104,7 @@ def build(version, src, out_dir, release):
     control = (
         "Package: %s\n"
         "Version: %s-r%s\n"
-        "Depends: libc, luci-base, luci-compat, nftables-json, curl, ca-bundle, jsonfilter\n"
+        "Depends: libc, luci-base, luci-compat, libuci-lua, nftables-json, curl, ca-bundle, jsonfilter\n"
         "Section: luci\n"
         "Priority: optional\n"
         "Architecture: all\n"
