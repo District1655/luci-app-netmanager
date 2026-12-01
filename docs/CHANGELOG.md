@@ -7,6 +7,12 @@
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.9.1 (2026-12-01)
+- **DoH 上游可自定义**：上网设置页「WAN 侧加密 DNS」节新增「DoH 上游地址」多行输入（UCI list `dnssettings.doh.upstream`），默认阿里+腾讯，可增删自定义地址；校验 https:// 前缀、禁空格/引号、去重、至少保留一条。每条地址对应一个 https-dns-proxy 实例（127.0.0.1:5053 起递增），dnsmasq 自动跟随；老版本升级自动补默认列表。
+- **通用上游探测**：健康探测改 RFC8484 wireformat POST 直连（标准 DoH 均支持，免疫缓存），失败再退 JSON 接口兜底；`doh_test` 一键输出全部已配置上游逐条 ok/fail + 路由器解析结果，看门狗按「全部上游挂」判定回退，不再写死两家。
+- **按钮语义修正**：「测试上游」按钮一键完成全部测试（普通样式）；原蓝色「测试 DoH 上游」按钮改为「应用设置」，点击即提交本节 UCI 并收敛 DoH 开关/上游/劫持/严格模式；状态灯显示上游条数。页面文案、README、方案文档同步更新。
+- **真机验证**：默认/自定义（360 通过、cloudflare 境内按预期失败）逐条探测、4 实例端口递增与删减收敛、全挂回退/恢复、CBI 冒烟 33 选项 0 失败、上游校验 5 用例、两按钮 write 实跑、关闭无残留、黑名单完好，全链路通过。
+
 ### v1.9.0 (2026-12-01)
 - **新增「WAN 侧加密 DNS（DoH）」可选能力**：上网设置页新增开关，开启后路由器自身 DNS 查询走阿里+腾讯 DoH 双加密上游（IPv4/IPv6 解析均加密），不开启不安装任何额外依赖（开启时按需 `apk add https-dns-proxy`）。dnsmasq 上游切换/备份/还原复用包 init 原生机制，插件只管配置与开关。
 - **全挂自动回退**：看门狗每 5 分钟直连探测两家 DoH 上游（免疫缓存），全挂自动 stop 服务回退明文 DNS 并醒目告警，恢复后自动切回；可选「严格模式」关闭回退（宁断不漏）。
@@ -16,6 +22,3 @@
 
 ### v1.8.27 (2026-12-01)
 - **修复插件在线更新必失败（下载的文件不是有效的 tar.gz 包）**：`update_check` 原来固定取 Release 的 `assets[0]`，v1.8.24 起 iStore 发布流水线往 Release 追加了 apk/ipk 资产且 apk 排在第一个，于是下载回来的是 `.apk`，过不了 `update_apply` 的 tar.gz 校验。改为按资产名精确挑选 `luci-app-netmanager-install_vX.Y.Z.tar.gz`（jsonfilter 过滤表达式，真机验证），旧版 jsonfilter 不支持时走命名规则兜底 URL（同样指向 tar.gz）；sha256 校验地址随之回到 `.tar.gz.sha256`。
-
-### v1.8.26 (2026-12-01)
-- **修复「IP过滤」页所有操作都弹「添加失败 / 删除失败: Cannot set properties of null (setting 'innerHTML')」**：v1.8.19 把黑名单 / 白名单 / 中国IP限制从设置页搬进新页面 `ip_filter.htm` 时，漏了带回显容器 `<div id="action_result">`，而页面里 17 处操作成功后都往它写结果——于是后端其实已经执行成功（真机核对：点 × 删除后条目已从 `blacklist_v4.list` 和 nft 集合里消失），前端却在渲染回显时抛错，被 `.catch` 当成失败弹窗，列表也停在旧状态不刷新。修复：页面底部补上该容器（4 个页签共用），17 处改成容错的 `showResult()`，容器缺失也不会把一次成功的操作报成失败。

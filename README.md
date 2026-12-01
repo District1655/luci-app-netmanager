@@ -1,6 +1,6 @@
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.0
+> 版本：v1.9.1
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -56,6 +56,7 @@
    - WAN 口上游 DNS：PPPoE/DHCP 拨号自定义 IPv4/IPv6 DNS，或使用运营商下发（peerdns）
    - LAN 口设备 DNS：通过 DHCP option 6 与 RA 强制下发自定义 DNS，或走路由器缓存
    - dnsmasq 全局转发：统一配置上游解析服务器
+   - WAN 侧加密 DNS（DoH，可选）：开关 + 上游地址可自定义（默认阿里+腾讯，每行一条 https:// 地址）；「测试上游」一键直连探测全部上游与路由器解析；本节独立「应用设置」按钮点击即生效；全挂自动回退明文、恢复自动切回（严格模式可选）；53 劫持可选默认关（页面明示风险）；不开启不安装任何额外依赖
    - 配置备份：一键备份当前系统 network/dhcp 配置到 `/root/backup/`
    - 应用配置：一键写入系统并重启 network/dnsmasq/odhcpd
 9. **静态 IP 分配（IPv4 + IPv6）**：基于 MAC 绑定 IPv4 地址 / hostid / ip6 / DUID，支持在线客户端一键绑定与解绑、自动合并重复条目、在线状态显示、地址与 hostid 冲突检测；公网 GUA 随运营商前缀变化，静态 IPv6 仅允许绑定 ULA 后缀
@@ -326,6 +327,14 @@ netmanager static_unbind <MAC>                        # 按 MAC 删除全部静�
 /usr/sbin/dnssettings-apply.sh                 # 应用 /etc/config/dnssettings 到系统
 /usr/sbin/dnssettings-backup.sh                # 备份 network/dhcp 配置到 /root/backup/
 
+# WAN 侧加密 DNS（DoH 可选能力，v1.9.0+；上游可自定义 v1.9.1+）
+netmanager doh_status                          # 开关/回退态/进程数/上游条数/dnsmasq 模式
+netmanager doh_enable                          # 开启（按需装 https-dns-proxy + 写配置 + 探测验证）
+netmanager doh_disable                         # 关闭（停服务 + 还原明文上游 + 清看门狗 cron）
+netmanager doh_apply                           # 按 UCI 开关收敛（幂等，页面「应用设置」调用）
+netmanager doh_test                            # 一键直连测试全部已配置上游 + 路由器解析
+netmanager doh_watch                           # 看门狗（cron */5）：全挂回退明文、恢复切回、进程自愈
+
 # 卸载插件
 netmanager uninstall                # 全删（后端/LuCI/CBI/配置/DNS配置与脚本/CIDR/init/hotplug/nft规则/cron/缓存）
 netmanager uninstall keep           # 保留 /etc/config/netmanager、/etc/netmanager/ 与 /etc/config/dnssettings，其余全删
@@ -363,6 +372,7 @@ config netmanager 'settings'
 config wan 'wan'          # WAN 口上游 DNS（peerdns / dns1_v4 / dns2_v4 / dns1_v6 / dns2_v6）
 config lan 'lan'          # LAN 口下发 DNS（force_dns / dns1_v4 / dns2_v4 / dns1_v6 / dns2_v6）
 config dnsmasq 'dnsmasq'  # dnsmasq 全局转发（enable / forward_v4 列表 / forward_v6 列表）
+config doh 'doh'          # WAN 侧加密 DNS（enable / strict / hijack53 / fallback_active / upstream 列表）
 config actions 'actions'  # 操作按钮占位
 ```
 
@@ -417,17 +427,18 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.0（2026-12-01）**
+**最近一版：v1.9.1（2026-12-01）**
+
+- **DoH 上游可自定义**：上网设置页新增「DoH 上游地址」多行输入（默认阿里+腾讯，可增删，校验 https:// 前缀/去重/至少一条），每条地址一个本地加密代理实例；探测改 RFC8484 wireformat 通用直连（JSON 兜底），任意标准 DoH 地址均可测试与看门狗判定
+- **按钮语义修正**：「测试上游」一键测全部已保存上游+路由器解析；原蓝色测试按钮改为「应用设置」，点击即保存并应用本节设置；页面文案与全部文档同步更新
+
+**v1.9.0（2026-12-01）**
 
 - **新增「WAN 侧加密 DNS（DoH）」可选能力**：上网设置页开关，开启才按需装依赖；阿里+腾讯 DoH 双上游，双栈解析全加密；全挂自动回退明文、恢复自动切回（严格模式可选）；53 劫持可选默认关（页面明示风险）；CLI `netmanager doh_*`；真机全链路验证通过
 
 **v1.8.27（2026-12-01）**
 
 - **修复插件在线更新必失败**：`update_check` 原取 Release 第一个资产，iStore 流水线上线后第一个是 `.apk`，下载后过不了 tar.gz 校验；现按资产名精确挑选安装包 tar.gz，sha256 校验地址同步修正
-
-**v1.8.26（2026-12-01）**
-
-- **修复「IP过滤」页加黑 / 删黑 / 白名单 / 中国IP限制开关全弹「xx失败: Cannot set properties of null (setting 'innerHTML')」**：v1.8.19 搬页面时漏了回显容器 `#action_result`，后端其实已成功、前端渲染时报错被当成失败。已补回容器并把 17 处回显改成容错写法
 
 
 ## 许可证

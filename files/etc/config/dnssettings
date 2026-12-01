@@ -19,4 +19,12 @@ config dnsmasq 'dnsmasq'
     list forward_v6 '2400:3200::1'
     list forward_v6 '2402:4e00::'
 
+config doh 'doh'
+    option enable '0'
+    option strict '0'
+    option hijack53 '0'
+    option fallback_active '0'
+    list upstream 'https://dns.alidns.com/dns-query'
+    list upstream 'https://doh.pub/dns-query'
+
 config actions 'actions'

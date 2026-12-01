@@ -283,8 +283,9 @@ end
 
 -- v1.9.0：WAN 侧加密 DNS（DoH）可选能力
 -- 开启才按需拉取 https-dns-proxy 依赖；dnsmasq 切换/还原复用包 init 机制
+-- v1.9.1：上游地址可自定义（默认阿里+腾讯）；测试一键测全部上游；本节独立「应用设置」按钮
 s = m2:section(NamedSection, "doh", "dnssettings", translate("WAN 侧加密 DNS（DoH）"))
-s.description = translate("可选能力：开启后路由器自身发出的 DNS 查询走阿里+腾讯 DoH 加密上游（IPv4/IPv6 均加密），不开启不安装任何额外依赖。双上游全挂时自动回退明文 DNS，恢复后自动切回。")
+s.description = translate("可选能力：开启后路由器自身发出的 DNS 查询走 DoH 加密上游（IPv4/IPv6 均加密），上游地址可自定义，默认阿里+腾讯；不开启不安装任何额外依赖。全部上游挂时自动回退明文 DNS，恢复后自动切回。")
 
 o = s:option(DummyValue, "_doh_state", translate("当前状态"))
 o.rawhtml = true
@@ -293,11 +294,12 @@ o.cfgvalue = function()
     local en = out:match("ENABLED=(%d)") or "0"
     local run = out:match("RUNNING=(%d+)") or "0"
     local fb = out:match("FALLBACK_ACTIVE=(%d)") or "0"
+    local ups = out:match("UPSTREAMS=(%d+)") or "0"
     local mode = out:match("DNSMASQ_MODE=(%w+)") or "plaintext"
     if en ~= "1" then return "未开启（明文 DNS）" end
     if fb == "1" then return "<b style='color:#e6a23c'>已开启，但上游全挂，当前已回退明文 DNS</b>" end
     if mode == "doh" and tonumber(run) >= 1 then
-        return "<b style='color:#67c23a'>已开启，DoH 生效中（进程 " .. run .. " 个）</b>"
+        return "<b style='color:#67c23a'>已开启，DoH 生效中（上游 " .. ups .. " 条／进程 " .. run .. " 个）</b>"
     end
     return "已开启，但服务未运行（看门狗将自动自愈）"
 end
@@ -305,6 +307,28 @@ end
 o = s:option(Flag, "enable", translate("启用 WAN 侧加密 DNS"))
 o.default = o.disabled
 o.rmempty = false
+
+o = s:option(DynamicList, "upstream", translate("DoH 上游地址"))
+o.placeholder = "https://dns.alidns.com/dns-query"
+o.rmempty = false
+o.description = translate("每行一个 https:// 开头的 DoH 地址，默认阿里+腾讯双上游，可增删自定义（建议 2~4 条）。每条地址对应一个本地加密代理实例，修改后点「应用设置」生效。")
+o.validate = function(self, value)
+    if type(value) ~= "table" or #value == 0 then
+        return nil, translate("至少保留一条 DoH 上游地址")
+    end
+    local seen = {}
+    for _, v in ipairs(value) do
+        v = v:gsub("^%s+", ""):gsub("%s+$", "")
+        if not v:match("^https://%S+$") or v:find("[\"'\\%s]") then
+            return nil, translate("上游地址必须以 https:// 开头且不含空格/引号：") .. v
+        end
+        if seen[v] then
+            return nil, translate("上游地址重复：") .. v
+        end
+        seen[v] = true
+    end
+    return value
+end
 
 o = s:option(Flag, "hijack53", translate("强制接管 LAN 口 53 端口（DNS 劫持）"))
 o.default = o.disabled
@@ -314,14 +338,31 @@ o.description = translate("风险提示：开启后 LAN 内设备所有 53 端�
 o = s:option(Flag, "strict", translate("严格模式（上游全挂时不回退明文）"))
 o.default = o.disabled
 o.rmempty = false
-o.description = translate("开启后双 DoH 上游均不可用时仅告警、不回退明文（期间解析可能失败）；关闭则自动回退明文保证可用性，恢复后自动切回 DoH。")
+o.description = translate("开启后全部 DoH 上游均不可用时仅告警、不回退明文（期间解析可能失败）；关闭则自动回退明文保证可用性，恢复后自动切回 DoH。")
 
 o = s:option(Button, "_doh_test", translate("测试上游"))
-o.inputtitle = translate("测试 DoH 上游")
-o.inputstyle = "apply"
+o.inputtitle = translate("测试上游")
+o.inputstyle = "action"
+o.description = translate("一键测试全部已保存的 DoH 上游与路由器自身解析（直连探测，不受缓存影响）；新改的地址请先点「应用设置」再测试。")
 o.write = function()
     local out = luci.sys.exec("/usr/sbin/netmanager doh_test 2>&1") or ""
     m2.message = "DoH 测试结果：" .. out:gsub("%c", " "):gsub("%s+", " ")
+end
+
+o = s:option(Button, "_doh_apply", translate("应用设置"))
+o.inputtitle = translate("应用设置")
+o.inputstyle = "apply"
+o.description = translate("保存并立即应用本节设置（开关、上游地址、劫持与严格模式）：开启时按需安装依赖并切换加密上游，关闭时停止服务并还原明文。")
+o.write = function()
+    m2.uci:commit("dnssettings")
+    local out = luci.sys.exec("/usr/sbin/netmanager doh_apply 2>&1; echo \"__RC__$?\"") or ""
+    local rc = tonumber(out:match("__RC__(%-?%d+)")) or -1
+    out = out:gsub("__RC__%-?%d+\n?$", ""):gsub("%c", " "):gsub("%s+", " ")
+    if rc == 0 then
+        m2.message = "加密 DNS 设置已应用（详细输出见「设置 → 运行日志」）"
+    else
+        m2.message = "加密 DNS 应用失败 (exit=" .. tostring(rc) .. ")：" .. out
+    end
 end
 
 s = m2:section(NamedSection, "actions", "dnssettings", translate("操作"))
@@ -445,6 +486,13 @@ local function _ensure_dns_defaults()
     if not m2.uci:get("dnssettings", "dnsmasq", "forward_v6") then
         luci.sys.exec("uci add_list dnssettings.dnsmasq.forward_v6='2400:3200::1'")
         luci.sys.exec("uci add_list dnssettings.dnsmasq.forward_v6='2402:4e00::'")
+        changed = true
+    end
+
+    -- v1.9.1：DoH 上游列表缺失时补默认（阿里+腾讯），老版本升级兼容
+    if not m2.uci:get("dnssettings", "doh", "upstream") then
+        luci.sys.exec("uci add_list dnssettings.doh.upstream='https://dns.alidns.com/dns-query'")
+        luci.sys.exec("uci add_list dnssettings.doh.upstream='https://doh.pub/dns-query'")
         changed = true
     end
 
