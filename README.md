@@ -1,6 +1,6 @@
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.2
+> 版本：v1.9.3
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -49,7 +49,7 @@
 
 ### 上网设置（原 luci-app-dnssettings，CBI 标准表单）
 
-8. **上网设置**（v1.9.2 起卡片式页签：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态，记忆选择，页签栏常驻应用按钮）：
+8. **上网设置**（v1.9.2 起卡片式页签：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态，记忆选择；v1.9.3 起页签栏常驻「应用配置」为全页唯一总应用入口，并补载 ui.js 修复固件主题缺失导致的控件不渲染）：
    - WAN 口上网方式：PPPoE 拨号 / DHCP 自动获取 / 静态 IP
    - LAN 口地址：LAN 口 IP 地址与子网掩码
    - IPv6 获取与分发：WAN 前缀请求长度（PD）+ LAN 分发模式（状态化 / SLAAC / 中继 / 关闭）
@@ -336,7 +336,7 @@ netmanager doh_test                            # 一键直连测试全部已配�
 netmanager doh_watch                           # 看门狗（cron */5）：全挂回退明文、恢复切回、进程自愈
 
 # 卸载插件
-netmanager uninstall                # 全删（后端/LuCI/CBI/配置/DNS配置与脚本/CIDR/init/hotplug/nft规则/cron/缓存）
+netmanager uninstall                # 全删（后端/LuCI/CBI/配置/DNS配置与脚本/CIDR/init/hotplug/nft规则/cron/缓存/插件生成的https-dns-proxy配置）
 netmanager uninstall keep           # 保留 /etc/config/netmanager、/etc/netmanager/ 与 /etc/config/dnssettings，其余全删
 ```
 
@@ -427,7 +427,13 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.2（2026-12-01）**
+**最近一版：v1.9.3（2026-12-01）**
+
+- **修复 WAN 页签空高框/依赖隐藏失效**：固件 istorenas 主题不引入 ui.js 致 Lua CBI widget 不渲染（固件级缺陷）；新增 cbi_ui_fix.htm 补载 ui.js/cbi.js，上网设置页与静态 IP 页均注入
+- **全页只留一个「应用配置」**：页签栏常驻按钮为唯一应用入口，节内重复按钮隐藏
+- **卸载/备份补全**：备份/恢复纳入白名单列表；恢复后 network reload + DoH 收敛；卸载 full 清插件生成的 https-dns-proxy 配置；restore/delete 兼容整路径；同秒备份防覆盖。真机卸载→重装→恢复闭环实测通过
+
+**v1.9.2（2026-12-01）**
 
 - **修复提交误报「3 项设置无法保存：没有可删除的相关项目」**：CBI 默认 rmempty=true 会对不存 UCI 的状态灯/按钮选项执行 delete 失败；4 个展示/按钮选项改 rmempty=false
 - **上网设置页改卡片式页签**：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态五页签（记忆选择），页签栏常驻「应用配置」；单 form 语义不变，页面不再一屏拉到底
@@ -436,10 +442,6 @@ IPv4（每行一个 CIDR）：
 
 - **DoH 上游可自定义**：上网设置页新增「DoH 上游地址」多行输入（默认阿里+腾讯，可增删，校验 https:// 前缀/去重/至少一条），每条地址一个本地加密代理实例；探测改 RFC8484 wireformat 通用直连（JSON 兜底），任意标准 DoH 地址均可测试与看门狗判定
 - **按钮语义修正**：「测试上游」一键测全部已保存上游+路由器解析；原蓝色测试按钮改为「应用设置」，点击即保存并应用本节设置；页面文案与全部文档同步更新
-
-**v1.9.0（2026-12-01）**
-
-- **新增「WAN 侧加密 DNS（DoH）」可选能力**：上网设置页开关，开启才按需装依赖；阿里+腾讯 DoH 双上游，双栈解析全加密；全挂自动回退明文、恢复自动切回（严格模式可选）；53 劫持可选默认关（页面明示风险）；CLI `netmanager doh_*`；真机全链路验证通过
 
 
 ## 许可证

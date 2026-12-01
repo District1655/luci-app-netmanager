@@ -426,6 +426,8 @@ o.write = function()
         m2.message = "配置应用失败 (exit=" .. tostring(rc) .. ")：" .. to_one_line(out)
     end
 end
+-- v1.9.2：应用按钮统一为页签栏常驻按钮（同一 cbid 键触发本 write），节内不再渲染重复按钮
+o.render = function() end
 
 -- v1.6.1 修复：/etc/config/dnssettings 为空或缺失节时，自动初始化默认节
 -- v1.8.0 增强：节存在但个别选项缺失时也要补齐（历史版本只建了 wan 节

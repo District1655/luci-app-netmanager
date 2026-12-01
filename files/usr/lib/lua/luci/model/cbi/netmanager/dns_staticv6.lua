@@ -424,6 +424,8 @@ m = Map("dhcp", translate("静态 IP / IPv6 分配"), desc)
 
 -- v1.4.6 修复：CBI 页面缺少页内导航（从自绘页面进入后页签消失），注入导航模板
 m:append(Template("netmanager/cbi_nav"))
+-- v1.9.3：补载 ui.js/cbi.js（istorenas 主题缺 ui.js 导致 widget 不渲染、depends 失效）
+m:append(Template("netmanager/cbi_ui_fix"))
 
 -- 保存前：合并重复 MAC 条目 + 清理幽灵条目（MAC 与 DUID 均为空，避免"消失但占位"无法删除）
 -- 【v1.4.6】合并由页面加载时移入此处（仅在真实提交时写库，GET 刷新不再改配置）

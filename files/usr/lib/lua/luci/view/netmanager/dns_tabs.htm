@@ -2,6 +2,7 @@
      CBI 四个 Map 共用同一个 form（cbi/header 包裹），页签只做视觉分组，
      隐藏页签里的输入仍随表单提交，不影响保存/应用语义。
      右侧常驻「应用配置」submit 复用 actions._apply 的 cbid 键，任意页签可一键应用。 -->
+<%+netmanager/cbi_ui_fix%>
 <style>
 .nm-subnav { display: flex; gap: 2px; background: #f9fafb; padding: 5px; border-radius: 8px; margin: 0; border: 1px solid #e5e7eb; flex-wrap: wrap; }
 .nm-subnav button { padding: 6px 13px; border: 0; background: transparent; color: #6b7280; border-radius: 6px; font-size: 13px; font-family: inherit; cursor: pointer; transition: all 0.15s; }

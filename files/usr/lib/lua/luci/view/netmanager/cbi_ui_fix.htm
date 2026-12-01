@@ -1,0 +1,8 @@
+<!-- v1.9.3：补载 LuCI widget 运行时。
+     实测 iStoreOS 25.12 的 istorenas 主题模板不引入 ui.js（cbi.js 仅 argon 主题引入），
+     而 lua CBI 的 Value/ListValue 渲染为 data-ui-widget 占位 div，靠 cbi/footer 的
+     cbi_init() 调 L.ui 生成真实控件；缺 ui.js 时 cbi_init 在 widget 循环抛错，
+     表现为输入框/下拉变成空高框、depends 隐藏失效（cbi_d_update 在其后不再执行）。
+     本模板在 body 内同步补载，保证 footer 的 cbi_init() 执行前 L.ui / cbi_init 就绪。 -->
+<script src="<%=resource%>/ui.js"></script>
+<script>if (typeof cbi_init !== 'function') document.write('<script src="<%=resource%>/cbi.js?v=nm"><\/script>');</script>

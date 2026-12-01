@@ -12,7 +12,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.1"
+PLUGIN_VERSION="1.9.3"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -1935,6 +1935,10 @@ cmd_backup() {
     mkdir -p "$backup_dir" 2>/dev/null
     local ts=$(date +%Y%m%d-%H%M%S)
     local backup_file="$backup_dir/netmanager-full-${ts}.tar.gz"
+    # v1.9.3：同秒连续备份（脚本/恢复前自动备份）防同名覆盖
+    if [ -e "$backup_file" ]; then
+        backup_file="$backup_dir/netmanager-full-${ts}-$$.tar.gz"
+    fi
     local work_dir="/tmp/netmanager_backup_$$"
     mkdir -p "$work_dir" 2>/dev/null
 
@@ -1953,7 +1957,7 @@ cmd_backup() {
     local state_dir="$work_dir/state"
     local state_copied=0
     mkdir -p "$state_dir" 2>/dev/null
-    for sf in blacklist_v4.list blacklist_v6.list china_v4.list china_v6.list; do
+    for sf in blacklist_v4.list blacklist_v6.list china_v4.list china_v6.list whitelist_v4.list whitelist_v6.list; do
         if [ -f "$CHINA_LIST_DIR/$sf" ]; then
             cp "$CHINA_LIST_DIR/$sf" "$state_dir/$sf" 2>/dev/null && state_copied=$((state_copied+1))
         fi
@@ -2040,6 +2044,10 @@ cmd_backup_restore() {
     backup_name="$1"
     write_log "INFO" "backup_restore: 用户请求恢复备份 $backup_name"
     [ -z "$backup_name" ] && { error "用法: netmanager backup_restore <备份文件名>"; exit 1; }
+    # v1.9.3：兼容整路径（backup 命令输出的是整路径，用户常直接回贴）
+    case "$backup_name" in
+        /root/backup/*|/root/*) backup_name=$(basename "$backup_name") ;;
+    esac
 
     # v1.5.0 支持两种格式：新格式 tar.gz（/root/backup/）和旧格式 .bak（/root/）
     local backup_file=""
@@ -2094,7 +2102,7 @@ cmd_backup_restore() {
         local state_restored=0
         if [ -d "$work_dir/state" ]; then
             mkdir -p "$CHINA_LIST_DIR" 2>/dev/null
-            for sf in blacklist_v4.list blacklist_v6.list china_v4.list china_v6.list; do
+            for sf in blacklist_v4.list blacklist_v6.list china_v4.list china_v6.list whitelist_v4.list whitelist_v6.list; do
                 if [ -f "$work_dir/state/$sf" ]; then
                     cp "$work_dir/state/$sf" "$CHINA_LIST_DIR/$sf" 2>/dev/null && state_restored=$((state_restored+1))
                 fi
@@ -2114,6 +2122,10 @@ cmd_backup_restore() {
         /etc/init.d/firewall reload > /dev/null 2>&1
         /etc/init.d/dnsmasq reload > /dev/null 2>&1
         /etc/init.d/odhcpd restart > /dev/null 2>&1
+        # v1.9.3：network 也须重载（WAN 方式/自定义 DNS/LAN 地址在 network 配置里），
+        # 并按恢复后的 DoH 开关收敛加密链路（装依赖/写包配置/恢复明文）
+        /etc/init.d/network reload > /dev/null 2>&1
+        cmd_doh_apply >/dev/null 2>&1
 
         # v1.8.14：按恢复后的配置重应用黑名单/白名单规则并重建 cron（跨机恢复后无需手动再保存）
         if [ -s "$BAN_V4_FILE" ] || [ -s "$BAN_V6_FILE" ]; then
@@ -2150,6 +2162,10 @@ cmd_backup_delete() {
     backup_name="$1"
     write_log "INFO" "backup_delete: 用户请求删除备份 $backup_name"
     [ -z "$backup_name" ] && { error "用法: netmanager backup_delete <备份文件名>"; exit 1; }
+    # v1.9.3：兼容整路径
+    case "$backup_name" in
+        /root/backup/*|/root/*) backup_name=$(basename "$backup_name") ;;
+    esac
 
     # v1.5.0 支持两种位置
     local backup_file=""
@@ -4548,6 +4564,10 @@ cmd_uninstall() {
         rm -f /etc/config/netmanager
         rm -rf /etc/netmanager
         rm -f /etc/config/dnssettings
+        # v1.9.3：清理插件生成的 https-dns-proxy 包配置（带 managed 标记）；用户自有配置不动
+        if grep -q 'netmanager-managed' /etc/config/https-dns-proxy 2>/dev/null; then
+            rm -f /etc/config/https-dns-proxy
+        fi
     fi
 
     # 6. 清理临时文件与缓存
@@ -4578,9 +4598,10 @@ cmd_uninstall() {
         echo "  - /etc/config/netmanager"
         echo "  - /etc/netmanager/"
         echo "  - /etc/config/dnssettings"
+        echo "  - /etc/config/https-dns-proxy（仅插件生成的 managed 配置）"
     fi
-    echo "  - nft 表 inet netmanager / inet netmanager6 / inet netmanager_ban（IPv4/IPv6过滤与黑名单规则）"
-    echo "  - crontab 中国IPv4/IPv6过滤计划任务"
+    echo "  - nft 表 inet netmanager / netmanager6 / netmanager_ban / netmanager_wl（过滤/黑名单/白名单规则）"
+    echo "  - crontab 中国IPv4/IPv6过滤与 DoH 看门狗计划任务"
     echo "  - /tmp/netmanager* 临时文件与缓存"
     echo ""
     echo "用户在 /etc/config/firewall 中的端口转发与防火墙规则不受影响，保留不动。"
