@@ -40,6 +40,20 @@ def main() -> int:
     README.write_text(rd, encoding="utf-8", newline="\n")
 
     print(f"✓ PLUGIN_VERSION={new}  README 版本行已同步")
+
+    # v1.9.4：iStore 元数据 Makefile 的 PKG_VERSION 也纳入同步。
+    # 此前它长期停在旧版本（1.8.14），虽然 publish_istore.sh 提 PR 时会 sed 覆盖，
+    # 但仓库里留一个写死的旧号既违反「版本不写死」，也让人误判当前版本。
+    meta = ROOT / "istore/app-meta/Makefile"
+    if meta.exists():
+        mk = meta.read_text(encoding="utf-8")
+        mk, n3 = re.subn(r"^PKG_VERSION:=.*$", f"PKG_VERSION:={new}", mk, count=1, flags=re.M)
+        if n3 == 1:
+            meta.write_text(mk, encoding="utf-8", newline="\n")
+            print(f"✓ istore/app-meta/Makefile PKG_VERSION={new}")
+        else:
+            print("⚠ istore/app-meta/Makefile 未找到 PKG_VERSION 行，请手动核对")
+
     # v1.8.25：更新日志固定保留最近 3 版，超出的自动挪到 docs/CHANGELOG-archive.md
     subprocess.run([sys.executable, str(ROOT / "tools/trim_changelog.py")], cwd=ROOT, check=False)
     subprocess.run([sys.executable, str(ROOT / "docs/gen_source_part.py")], cwd=ROOT, check=False)

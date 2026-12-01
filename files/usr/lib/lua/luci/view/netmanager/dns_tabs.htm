@@ -1,7 +1,9 @@
 <!-- v1.9.2：上网设置卡片式页签栏（样式对齐 IP过滤页）。
      CBI 四个 Map 共用同一个 form（cbi/header 包裹），页签只做视觉分组，
      隐藏页签里的输入仍随表单提交，不影响保存/应用语义。
-     右侧常驻「应用配置」submit 复用 actions._apply 的 cbid 键，任意页签可一键应用。 -->
+     右侧常驻「应用配置」submit 复用 actions._apply 的 cbid 键，任意页签可一键应用。
+     页签按钮用 data-pane（与 IP过滤页一致）：不能用 data-tab —— v1.9.3 补载 ui.js 后，
+     L.ui.tabs 会把所有 [data-tab] 元素当成 CBI 页签面板，额外生成一条空标题的 ul.cbi-tabmenu。 -->
 <%+netmanager/cbi_ui_fix%>
 <style>
 .nm-subnav { display: flex; gap: 2px; background: #f9fafb; padding: 5px; border-radius: 8px; margin: 0; border: 1px solid #e5e7eb; flex-wrap: wrap; }
@@ -17,11 +19,11 @@
 </style>
 <div class="nm-dns-tabs-bar">
     <div class="nm-subnav" id="nm_dns_subnav">
-        <button type="button" data-tab="wan" onclick="nmDnsTab('wan')"><span class="nm-dot" style="background:#f97316;"></span>WAN 上网</button>
-        <button type="button" data-tab="lan" onclick="nmDnsTab('lan')"><span class="nm-dot" style="background:#8b5cf6;"></span>LAN 与 IPv6</button>
-        <button type="button" data-tab="dns" onclick="nmDnsTab('dns')"><span class="nm-dot" style="background:#22c55e;"></span>DNS 转发</button>
-        <button type="button" data-tab="doh" onclick="nmDnsTab('doh')"><span class="nm-dot" style="background:#0ea5e9;"></span>加密 DNS（DoH）</button>
-        <button type="button" data-tab="ops" onclick="nmDnsTab('ops')"><span class="nm-dot" style="background:#6b7280;"></span>操作与状态</button>
+        <button type="button" data-pane="wan" onclick="nmDnsTab('wan')"><span class="nm-dot" style="background:#f97316;"></span>WAN 上网</button>
+        <button type="button" data-pane="lan" onclick="nmDnsTab('lan')"><span class="nm-dot" style="background:#8b5cf6;"></span>LAN 与 IPv6</button>
+        <button type="button" data-pane="dns" onclick="nmDnsTab('dns')"><span class="nm-dot" style="background:#22c55e;"></span>DNS 转发</button>
+        <button type="button" data-pane="doh" onclick="nmDnsTab('doh')"><span class="nm-dot" style="background:#0ea5e9;"></span>加密 DNS（DoH）</button>
+        <button type="button" data-pane="ops" onclick="nmDnsTab('ops')"><span class="nm-dot" style="background:#6b7280;"></span>操作与状态</button>
     </div>
     <input type="submit" class="nm-dns-applybtn" name="cbid.dnssettings.actions._apply" value="应用配置" />
 </div>
@@ -58,7 +60,7 @@
         var nav = document.getElementById('nm_dns_subnav');
         if (nav) {
             Array.prototype.forEach.call(nav.querySelectorAll('button'), function (b) {
-                b.className = (b.getAttribute('data-tab') === name) ? 'active' : '';
+                b.className = (b.getAttribute('data-pane') === name) ? 'active' : '';
             });
         }
         try { localStorage.setItem('nm_dns_tab', name); } catch (e) { }

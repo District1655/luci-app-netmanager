@@ -247,14 +247,21 @@ local function _runtime_dns_panel()
     end
     local function trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 
-    -- dnsmasq 实际转发列表
-    local srv = trim(luci.sys.exec("uci -q get dhcp.@dnsmasq[0].server 2>/dev/null"))
-    local nr = trim(luci.sys.exec("uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null"))
-    -- 系统 resolv 上游（运营商 / 各接口自动下发）
-    local auto = luci.sys.exec("cat /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null")
-    -- 下发给 LAN 设备的 DNS
-    local opt4 = trim(luci.sys.exec("uci -q get dhcp.lan.dhcp_option 2>/dev/null"))
-    local opt6 = trim(luci.sys.exec("uci -q get dhcp.lan.dns 2>/dev/null"))
+    -- v1.9.4：四项 UCI 读取合并为一次 shell 调用（此前每次渲染起 5 个进程）
+    local raw = luci.sys.exec(
+        "printf 'SRV=%s\\nNR=%s\\nOPT4=%s\\nOPT6=%s\\n' " ..
+        "\"$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null)\" " ..
+        "\"$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null)\" " ..
+        "\"$(uci -q get dhcp.lan.dhcp_option 2>/dev/null)\" " ..
+        "\"$(uci -q get dhcp.lan.dns 2>/dev/null)\"; " ..
+        "echo '---AUTO---'; cat /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null") or ""
+    local head, auto = raw:match("^(.-)%-%-%-AUTO%-%-%-\n?(.*)$")
+    head = head or raw
+    auto = auto or ""
+    local function field(k) return trim(head:match(k .. "=([^\n]*)") or "") end
+    -- dnsmasq 实际转发列表 / 系统 resolv 上游 / 下发给 LAN 设备的 DNS
+    local srv, nr = field("SRV"), field("NR")
+    local opt4, opt6 = field("OPT4"), field("OPT6")
 
     local html = "<div style='background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:10px 12px;margin:8px 0;font-size:12px;line-height:1.9;'>"
     html = html .. "<b style='color:#374151;'>当前实际生效的 DNS（运行时读取，非本页配置值）</b><br>"
@@ -281,7 +288,8 @@ end
 
 -- v1.9.0：WAN 侧加密 DNS（DoH）可选能力
 -- 开启才按需拉取 https-dns-proxy 依赖；dnsmasq 切换/还原复用包 init 机制
--- v1.9.1：上游地址可自定义（默认阿里+腾讯）；测试一键测全部上游；本节独立「应用设置」按钮
+-- v1.9.1：上游地址可自定义（默认阿里+腾讯）；测试一键测全部上游
+-- v1.9.4：应用入口统一为页签栏常驻「应用配置」（全页唯一），本节不再有独立应用按钮
 s = m2:section(NamedSection, "doh", "dnssettings", translate("WAN 侧加密 DNS（DoH）"))
 s.description = translate("可选能力：开启后路由器自身发出的 DNS 查询走 DoH 加密上游（IPv4/IPv6 均加密），上游地址可自定义，默认阿里+腾讯；不开启不安装任何额外依赖。全部上游挂时自动回退明文 DNS，恢复后自动切回。")
 
@@ -310,7 +318,7 @@ o.rmempty = false
 o = s:option(DynamicList, "upstream", translate("DoH 上游地址"))
 o.placeholder = "https://dns.alidns.com/dns-query"
 o.rmempty = false
-o.description = translate("每行一个 https:// 开头的 DoH 地址，默认阿里+腾讯双上游，可增删自定义（建议 2~4 条）。每条地址对应一个本地加密代理实例，修改后点「应用设置」生效。")
+o.description = translate("每行一个 https:// 开头的 DoH 地址，默认阿里+腾讯双上游，可增删自定义（建议 2~4 条）。每条地址对应一个本地加密代理实例，修改后点页面右上方「应用配置」生效。")
 o.validate = function(self, value)
     if type(value) ~= "table" or #value == 0 then
         return nil, translate("至少保留一条 DoH 上游地址")
@@ -343,28 +351,15 @@ o = s:option(Button, "_doh_test", translate("测试上游"))
 o.inputtitle = translate("测试上游")
 o.inputstyle = "action"
 o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
-o.description = translate("一键测试全部已保存的 DoH 上游与路由器自身解析（直连探测，不受缓存影响）；新改的地址请先点「应用设置」再测试。")
+o.description = translate("一键测试全部已保存的 DoH 上游与路由器自身解析（直连探测，不受缓存影响）；新改的地址请先点页面右上方「应用配置」再测试。")
 o.write = function()
     local out = luci.sys.exec("/usr/sbin/netmanager doh_test 2>&1") or ""
     m2.message = "DoH 测试结果：" .. out:gsub("%c", " "):gsub("%s+", " ")
 end
 
-o = s:option(Button, "_doh_apply", translate("应用设置"))
-o.inputtitle = translate("应用设置")
-o.inputstyle = "apply"
-o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
-o.description = translate("保存并立即应用本节设置（开关、上游地址、劫持与严格模式）：开启时按需安装依赖并切换加密上游，关闭时停止服务并还原明文。")
-o.write = function()
-    m2.uci:commit("dnssettings")
-    local out = luci.sys.exec("/usr/sbin/netmanager doh_apply 2>&1; echo \"__RC__$?\"") or ""
-    local rc = tonumber(out:match("__RC__(%-?%d+)")) or -1
-    out = out:gsub("__RC__%-?%d+\n?$", ""):gsub("%c", " "):gsub("%s+", " ")
-    if rc == 0 then
-        m2.message = "加密 DNS 设置已应用（详细输出见「设置 → 运行日志」）"
-    else
-        m2.message = "加密 DNS 应用失败 (exit=" .. tostring(rc) .. ")：" .. out
-    end
-end
+-- v1.9.4：删除本节独立「应用设置」按钮。它只提交 dnssettings 并跑 doh_apply，
+-- 能力是页签栏常驻「应用配置」（提交全部 4 个 Map + dnssettings-apply.sh + doh_apply）的子集，
+-- 且用户明确要求全页只保留一个总应用入口；保留两个按钮既重复又容易误以为已保存 WAN/LAN 改动。
 
 s = m2:section(NamedSection, "actions", "dnssettings", translate("操作"))
 s.description = _runtime_dns_panel()
@@ -432,6 +427,8 @@ o.render = function() end
 -- v1.6.1 修复：/etc/config/dnssettings 为空或缺失节时，自动初始化默认节
 -- v1.8.0 增强：节存在但个别选项缺失时也要补齐（历史版本只建了 wan 节
 --              却没写 DNS 值，导致页面显示默认值而实际未生效）
+-- v1.9.4：补齐后同步 reload 本 Map 的 cursor。此前用命令行 uci 写盘 + commit，
+-- 而 cursor 仍是加载时的旧快照，首次安装/升级后第一屏读到空值（页面显示默认值但提交按空处理）。
 local function _ensure_dns_defaults()
     local defaults = {
         wan = {
@@ -468,6 +465,9 @@ local function _ensure_dns_defaults()
                     end
                 end
                 local val = (cur and cur ~= "") and cur or v
+                -- v1.9.4：值来自 network 现值，可能含引号等字符；只接受安全字符集，
+                -- 否则回落默认，避免拼进 shell 单引号时被截断/注入
+                if not tostring(val):match("^[%w%.:%-_/]+$") then val = v end
                 luci.sys.exec("uci set dnssettings." .. sec .. "." .. k .. "='" .. val .. "'")
                 changed = true
             end
@@ -500,7 +500,10 @@ local function _ensure_dns_defaults()
         changed = true
     end
 
-    if changed then luci.sys.exec("uci commit dnssettings") end
+    if changed then
+        luci.sys.exec("uci commit dnssettings")
+        pcall(function() m2.uci:load("dnssettings") end)
+    end
 end
 _ensure_dns_defaults()
 

@@ -1,6 +1,6 @@
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.8.14
+PKG_VERSION:=1.9.4
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理

@@ -8,7 +8,7 @@
 ### 5.1 files/usr/sbin/netmanager
 
 - **用途**：后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载）
-- **规模**：4985 行
+- **规模**：5004 行
 - **维护要点**：单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1
 
 ```bash
@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.3"
+PLUGIN_VERSION="1.9.4"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -2004,6 +2004,7 @@ EOF
     echo "$backup_file"
 
     # v1.5.0 自动保留策略：超过 20 个自动清理最旧的
+    # v1.9.4：只清自建备份（netmanager-full-*），导入的包属用户资料，不参与自动清理
     local count=$(ls -1 "$backup_dir"/netmanager-full-*.tar.gz 2>/dev/null | wc -l)
     if [ "${count:-0}" -gt 20 ]; then
         local to_remove=$((count - 20))
@@ -2019,11 +2020,16 @@ cmd_backup_list() {
     local backup_dir="/root/backup"
     local count=0
 
-    # v1.5.0 同时列出新格式（/root/backup/netmanager-full-*.tar.gz）和旧格式（/root/firewall-*.bak）
+    # v1.5.0 同时列出新格式（/root/backup/netmanager-full-*.tar.gz）、
+    # v1.9.4 补上导入格式（netmanager-imported-*.tar.gz）和旧格式（/root/firewall-*.bak）。
+    # 此前导入的包既不列出也不能恢复（restore 白名单不含 imported），「导入备份」按钮等于空转。
     if [ -d "$backup_dir" ]; then
-        for f in "$backup_dir"/netmanager-full-*.tar.gz; do
+        for f in "$backup_dir"/netmanager-full-*.tar.gz "$backup_dir"/netmanager-imported-*.tar.gz; do
             [ -f "$f" ] || continue
             local fname=$(basename "$f")
+            # v1.9.4：区分自建备份与导入备份，页面按类型显示徽标
+            local kind="full"
+            case "$fname" in netmanager-imported-*) kind="imported" ;; esac
             local size=$(wc -c < "$f" 2>/dev/null || echo 0)
             local mtime=$(date -r "$f" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)
             # 从 MANIFEST 读取配置数量（tar -C . 打包成员带 ./ 前缀，两种名字都试）
@@ -2034,7 +2040,7 @@ cmd_backup_list() {
             # v1.8.14：列表文件数（旧备份无 STATE_COUNT 记 0）
             local state_count=$(echo "$mf" | grep '^STATE_COUNT=' | cut -d= -f2)
             [ -z "$state_count" ] && state_count="0"
-            echo "${fname}|${size}|${mtime}|full|${cfg_count}|${state_count}"
+            echo "${fname}|${size}|${mtime}|${kind}|${cfg_count}|${state_count}"
             count=$((count+1))
         done
     fi
@@ -2078,9 +2084,9 @@ cmd_backup_restore() {
         exit 1
     fi
 
-    # 安全检查：文件名白名单
+    # 安全检查：文件名白名单（v1.9.4：加入导入格式，与 backup_list 保持一致）
     case "$backup_name" in
-        netmanager-full-*.tar.gz|firewall-*.bak) ;;
+        netmanager-full-*.tar.gz|netmanager-imported-*.tar.gz|firewall-*.bak) ;;
         *) error "非法的备份文件名"; exit 1 ;;
     esac
 
@@ -2192,9 +2198,9 @@ cmd_backup_delete() {
         exit 1
     fi
 
-    # 安全检查
+    # 安全检查（v1.9.4：与 list/restore 同一套白名单，导入的包也能删）
     case "$backup_name" in
-        netmanager-full-*.tar.gz|firewall-*.bak) ;;
+        netmanager-full-*.tar.gz|netmanager-imported-*.tar.gz|firewall-*.bak) ;;
         *) error "非法的备份文件名"; exit 1 ;;
     esac
 
@@ -2216,6 +2222,11 @@ cmd_backup_import() {
         error "文件不是有效的 tar.gz 备份包"
         exit 1
     fi
+    # v1.9.4：导入也做成员路径预检（与 backup_restore 同一套），避免恶意包先落盘再被别处解包
+    if tar tzf "$src_file" 2>/dev/null | grep -Eq '(^|/)\.\./|^/'; then
+        error "备份包含非法路径成员（../ 或绝对路径），已拒绝导入"
+        exit 1
+    fi
     local has_manifest=$(tar tzf "$src_file" 2>/dev/null | grep -c 'MANIFEST.txt')
     local has_firewall=$(tar tzf "$src_file" 2>/dev/null | grep -c 'firewall')
     if [ "$has_manifest" -eq 0 ] && [ "$has_firewall" -eq 0 ]; then
@@ -2227,6 +2238,12 @@ cmd_backup_import() {
     mkdir -p "$backup_dir" 2>/dev/null
     local ts=$(date +%Y%m%d-%H%M%S)
     local dest_file="$backup_dir/netmanager-imported-${ts}.tar.gz"
+    # v1.9.4：同一秒连续导入不再互相覆盖
+    if [ -e "$dest_file" ]; then
+        local n=1
+        while [ -e "$backup_dir/netmanager-imported-${ts}-${n}.tar.gz" ]; do n=$((n+1)); done
+        dest_file="$backup_dir/netmanager-imported-${ts}-${n}.tar.gz"
+    fi
     cp "$src_file" "$dest_file" 2>/dev/null
 
     if [ ! -s "$dest_file" ]; then
@@ -2244,19 +2261,21 @@ cmd_backup_prune() {
     local keep="${1:-20}"
     local backup_dir="/root/backup"
     [ ! -d "$backup_dir" ] && { info "备份目录不存在，无需清理"; return 0; }
+    case "$keep" in ''|*[!0-9]*) error "保留数量必须为非负整数"; exit 1 ;; esac
 
-    local count=$(ls -1 "$backup_dir"/netmanager-*.tar.gz 2>/dev/null | wc -l)
+    # v1.9.4：只清自建备份，导入的包（用户资料）不参与批量清理；
+    # 此前用 netmanager-* 通配，会把导入包甚至同目录其它 netmanager-*.tar.gz 一并删掉
+    local count=$(ls -1 "$backup_dir"/netmanager-full-*.tar.gz 2>/dev/null | wc -l)
     if [ "${count:-0}" -le "$keep" ]; then
-        info "当前备份数量 ${count}，未超过保留上限 ${keep}，无需清理"
+        info "当前自建备份数量 ${count}，未超过保留上限 ${keep}，无需清理"
         return 0
     fi
 
     local to_remove=$((count - keep))
-    local removed=0
-    ls -1t "$backup_dir"/netmanager-*.tar.gz 2>/dev/null | tail -n "$to_remove" | while read f; do
-        rm -f "$f" 2>/dev/null && removed=$((removed+1))
+    ls -1t "$backup_dir"/netmanager-full-*.tar.gz 2>/dev/null | tail -n "$to_remove" | while read f; do
+        rm -f "$f" 2>/dev/null
     done
-    info "已清理 ${to_remove} 个旧备份（保留最近 ${keep} 个）"
+    info "已清理 ${to_remove} 个旧的自建备份（保留最近 ${keep} 个；导入备份不受影响）"
 }
 
 # ========== 文件上传与插件更新 ==========
@@ -6167,8 +6186,8 @@ end
 ### 5.5 files/usr/lib/lua/luci/model/cbi/netmanager/dns_settings.lua
 
 - **用途**：上网设置 CBI 模型：Map 绑定 /etc/config/dnssettings（wan/lan/dnsmasq/doh 等节 + 应用/备份按钮）
-- **规模**：507 行
-- **维护要点**：forward_v4/forward_v6 与 doh.upstream 为 DynamicList；DoH 节带状态灯/测试上游/应用设置按钮；按钮经 api 触发 POST 动作，不再走 GET 路由
+- **规模**：510 行
+- **维护要点**：forward_v4/forward_v6 与 doh.upstream 为 DynamicList；DoH 节带状态灯与「测试上游」按钮；v1.9.4 起全页仅页签栏一个「应用配置」入口；按钮经 api 触发 POST 动作，不再走 GET 路由
 
 ```lua
 -- 上网设置插件 - CBI 表单模型
@@ -6420,14 +6439,21 @@ local function _runtime_dns_panel()
     end
     local function trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 
-    -- dnsmasq 实际转发列表
-    local srv = trim(luci.sys.exec("uci -q get dhcp.@dnsmasq[0].server 2>/dev/null"))
-    local nr = trim(luci.sys.exec("uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null"))
-    -- 系统 resolv 上游（运营商 / 各接口自动下发）
-    local auto = luci.sys.exec("cat /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null")
-    -- 下发给 LAN 设备的 DNS
-    local opt4 = trim(luci.sys.exec("uci -q get dhcp.lan.dhcp_option 2>/dev/null"))
-    local opt6 = trim(luci.sys.exec("uci -q get dhcp.lan.dns 2>/dev/null"))
+    -- v1.9.4：四项 UCI 读取合并为一次 shell 调用（此前每次渲染起 5 个进程）
+    local raw = luci.sys.exec(
+        "printf 'SRV=%s\\nNR=%s\\nOPT4=%s\\nOPT6=%s\\n' " ..
+        "\"$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null)\" " ..
+        "\"$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null)\" " ..
+        "\"$(uci -q get dhcp.lan.dhcp_option 2>/dev/null)\" " ..
+        "\"$(uci -q get dhcp.lan.dns 2>/dev/null)\"; " ..
+        "echo '---AUTO---'; cat /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null") or ""
+    local head, auto = raw:match("^(.-)%-%-%-AUTO%-%-%-\n?(.*)$")
+    head = head or raw
+    auto = auto or ""
+    local function field(k) return trim(head:match(k .. "=([^\n]*)") or "") end
+    -- dnsmasq 实际转发列表 / 系统 resolv 上游 / 下发给 LAN 设备的 DNS
+    local srv, nr = field("SRV"), field("NR")
+    local opt4, opt6 = field("OPT4"), field("OPT6")
 
     local html = "<div style='background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:10px 12px;margin:8px 0;font-size:12px;line-height:1.9;'>"
     html = html .. "<b style='color:#374151;'>当前实际生效的 DNS（运行时读取，非本页配置值）</b><br>"
@@ -6454,7 +6480,8 @@ end
 
 -- v1.9.0：WAN 侧加密 DNS（DoH）可选能力
 -- 开启才按需拉取 https-dns-proxy 依赖；dnsmasq 切换/还原复用包 init 机制
--- v1.9.1：上游地址可自定义（默认阿里+腾讯）；测试一键测全部上游；本节独立「应用设置」按钮
+-- v1.9.1：上游地址可自定义（默认阿里+腾讯）；测试一键测全部上游
+-- v1.9.4：应用入口统一为页签栏常驻「应用配置」（全页唯一），本节不再有独立应用按钮
 s = m2:section(NamedSection, "doh", "dnssettings", translate("WAN 侧加密 DNS（DoH）"))
 s.description = translate("可选能力：开启后路由器自身发出的 DNS 查询走 DoH 加密上游（IPv4/IPv6 均加密），上游地址可自定义，默认阿里+腾讯；不开启不安装任何额外依赖。全部上游挂时自动回退明文 DNS，恢复后自动切回。")
 
@@ -6483,7 +6510,7 @@ o.rmempty = false
 o = s:option(DynamicList, "upstream", translate("DoH 上游地址"))
 o.placeholder = "https://dns.alidns.com/dns-query"
 o.rmempty = false
-o.description = translate("每行一个 https:// 开头的 DoH 地址，默认阿里+腾讯双上游，可增删自定义（建议 2~4 条）。每条地址对应一个本地加密代理实例，修改后点「应用设置」生效。")
+o.description = translate("每行一个 https:// 开头的 DoH 地址，默认阿里+腾讯双上游，可增删自定义（建议 2~4 条）。每条地址对应一个本地加密代理实例，修改后点页面右上方「应用配置」生效。")
 o.validate = function(self, value)
     if type(value) ~= "table" or #value == 0 then
         return nil, translate("至少保留一条 DoH 上游地址")
@@ -6516,28 +6543,15 @@ o = s:option(Button, "_doh_test", translate("测试上游"))
 o.inputtitle = translate("测试上游")
 o.inputstyle = "action"
 o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
-o.description = translate("一键测试全部已保存的 DoH 上游与路由器自身解析（直连探测，不受缓存影响）；新改的地址请先点「应用设置」再测试。")
+o.description = translate("一键测试全部已保存的 DoH 上游与路由器自身解析（直连探测，不受缓存影响）；新改的地址请先点页面右上方「应用配置」再测试。")
 o.write = function()
     local out = luci.sys.exec("/usr/sbin/netmanager doh_test 2>&1") or ""
     m2.message = "DoH 测试结果：" .. out:gsub("%c", " "):gsub("%s+", " ")
 end
 
-o = s:option(Button, "_doh_apply", translate("应用设置"))
-o.inputtitle = translate("应用设置")
-o.inputstyle = "apply"
-o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
-o.description = translate("保存并立即应用本节设置（开关、上游地址、劫持与严格模式）：开启时按需安装依赖并切换加密上游，关闭时停止服务并还原明文。")
-o.write = function()
-    m2.uci:commit("dnssettings")
-    local out = luci.sys.exec("/usr/sbin/netmanager doh_apply 2>&1; echo \"__RC__$?\"") or ""
-    local rc = tonumber(out:match("__RC__(%-?%d+)")) or -1
-    out = out:gsub("__RC__%-?%d+\n?$", ""):gsub("%c", " "):gsub("%s+", " ")
-    if rc == 0 then
-        m2.message = "加密 DNS 设置已应用（详细输出见「设置 → 运行日志」）"
-    else
-        m2.message = "加密 DNS 应用失败 (exit=" .. tostring(rc) .. ")：" .. out
-    end
-end
+-- v1.9.4：删除本节独立「应用设置」按钮。它只提交 dnssettings 并跑 doh_apply，
+-- 能力是页签栏常驻「应用配置」（提交全部 4 个 Map + dnssettings-apply.sh + doh_apply）的子集，
+-- 且用户明确要求全页只保留一个总应用入口；保留两个按钮既重复又容易误以为已保存 WAN/LAN 改动。
 
 s = m2:section(NamedSection, "actions", "dnssettings", translate("操作"))
 s.description = _runtime_dns_panel()
@@ -6605,6 +6619,8 @@ o.render = function() end
 -- v1.6.1 修复：/etc/config/dnssettings 为空或缺失节时，自动初始化默认节
 -- v1.8.0 增强：节存在但个别选项缺失时也要补齐（历史版本只建了 wan 节
 --              却没写 DNS 值，导致页面显示默认值而实际未生效）
+-- v1.9.4：补齐后同步 reload 本 Map 的 cursor。此前用命令行 uci 写盘 + commit，
+-- 而 cursor 仍是加载时的旧快照，首次安装/升级后第一屏读到空值（页面显示默认值但提交按空处理）。
 local function _ensure_dns_defaults()
     local defaults = {
         wan = {
@@ -6641,6 +6657,9 @@ local function _ensure_dns_defaults()
                     end
                 end
                 local val = (cur and cur ~= "") and cur or v
+                -- v1.9.4：值来自 network 现值，可能含引号等字符；只接受安全字符集，
+                -- 否则回落默认，避免拼进 shell 单引号时被截断/注入
+                if not tostring(val):match("^[%w%.:%-_/]+$") then val = v end
                 luci.sys.exec("uci set dnssettings." .. sec .. "." .. k .. "='" .. val .. "'")
                 changed = true
             end
@@ -6673,7 +6692,10 @@ local function _ensure_dns_defaults()
         changed = true
     end
 
-    if changed then luci.sys.exec("uci commit dnssettings") end
+    if changed then
+        luci.sys.exec("uci commit dnssettings")
+        pcall(function() m2.uci:load("dnssettings") end)
+    end
 end
 _ensure_dns_defaults()
 
@@ -7821,14 +7843,16 @@ document.addEventListener('DOMContentLoaded', function () {
 ### 5.11 files/usr/lib/lua/luci/view/netmanager/dns_tabs.htm
 
 - **用途**：上网设置卡片式页签栏（v1.9.2）：WAN/LAN与IPv6/DNS转发/DoH/操作五页签 + 常驻应用配置 submit（v1.9.3 起全页唯一总应用入口）
-- **规模**：89 行
-- **维护要点**：CBI 四 Map 共用单 form，页签仅视觉分组（隐藏页签输入仍提交）；按 cbi-<config>-<section> 节点 id 定位；localStorage 记忆页签
+- **规模**：91 行
+- **维护要点**：CBI 四 Map 共用单 form，页签仅视觉分组（隐藏页签输入仍提交）；按 cbi-<config>-<section> 节点 id 定位；localStorage 记忆页签；v1.9.4 起按钮属性用 data-pane，避免被 ui.js 的 L.ui.tabs 当成 CBI 面板生成空页签
 
 ```html
 <!-- v1.9.2：上网设置卡片式页签栏（样式对齐 IP过滤页）。
      CBI 四个 Map 共用同一个 form（cbi/header 包裹），页签只做视觉分组，
      隐藏页签里的输入仍随表单提交，不影响保存/应用语义。
-     右侧常驻「应用配置」submit 复用 actions._apply 的 cbid 键，任意页签可一键应用。 -->
+     右侧常驻「应用配置」submit 复用 actions._apply 的 cbid 键，任意页签可一键应用。
+     页签按钮用 data-pane（与 IP过滤页一致）：不能用 data-tab —— v1.9.3 补载 ui.js 后，
+     L.ui.tabs 会把所有 [data-tab] 元素当成 CBI 页签面板，额外生成一条空标题的 ul.cbi-tabmenu。 -->
 <%+netmanager/cbi_ui_fix%>
 <style>
 .nm-subnav { display: flex; gap: 2px; background: #f9fafb; padding: 5px; border-radius: 8px; margin: 0; border: 1px solid #e5e7eb; flex-wrap: wrap; }
@@ -7844,11 +7868,11 @@ document.addEventListener('DOMContentLoaded', function () {
 </style>
 <div class="nm-dns-tabs-bar">
     <div class="nm-subnav" id="nm_dns_subnav">
-        <button type="button" data-tab="wan" onclick="nmDnsTab('wan')"><span class="nm-dot" style="background:#f97316;"></span>WAN 上网</button>
-        <button type="button" data-tab="lan" onclick="nmDnsTab('lan')"><span class="nm-dot" style="background:#8b5cf6;"></span>LAN 与 IPv6</button>
-        <button type="button" data-tab="dns" onclick="nmDnsTab('dns')"><span class="nm-dot" style="background:#22c55e;"></span>DNS 转发</button>
-        <button type="button" data-tab="doh" onclick="nmDnsTab('doh')"><span class="nm-dot" style="background:#0ea5e9;"></span>加密 DNS（DoH）</button>
-        <button type="button" data-tab="ops" onclick="nmDnsTab('ops')"><span class="nm-dot" style="background:#6b7280;"></span>操作与状态</button>
+        <button type="button" data-pane="wan" onclick="nmDnsTab('wan')"><span class="nm-dot" style="background:#f97316;"></span>WAN 上网</button>
+        <button type="button" data-pane="lan" onclick="nmDnsTab('lan')"><span class="nm-dot" style="background:#8b5cf6;"></span>LAN 与 IPv6</button>
+        <button type="button" data-pane="dns" onclick="nmDnsTab('dns')"><span class="nm-dot" style="background:#22c55e;"></span>DNS 转发</button>
+        <button type="button" data-pane="doh" onclick="nmDnsTab('doh')"><span class="nm-dot" style="background:#0ea5e9;"></span>加密 DNS（DoH）</button>
+        <button type="button" data-pane="ops" onclick="nmDnsTab('ops')"><span class="nm-dot" style="background:#6b7280;"></span>操作与状态</button>
     </div>
     <input type="submit" class="nm-dns-applybtn" name="cbid.dnssettings.actions._apply" value="应用配置" />
 </div>
@@ -7885,7 +7909,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var nav = document.getElementById('nm_dns_subnav');
         if (nav) {
             Array.prototype.forEach.call(nav.querySelectorAll('button'), function (b) {
-                b.className = (b.getAttribute('data-tab') === name) ? 'active' : '';
+                b.className = (b.getAttribute('data-pane') === name) ? 'active' : '';
             });
         }
         try { localStorage.setItem('nm_dns_tab', name); } catch (e) { }
@@ -9572,7 +9596,7 @@ loadWhitelist();
 ### 5.19 files/usr/lib/lua/luci/view/netmanager/settings.htm
 
 - **用途**：设置页：默认转发目标 / 系统工具 / 备份恢复 / 在线更新 / 插件更新 / 运行日志 / 卸载
-- **规模**：673 行
+- **规模**：675 行
 - **维护要点**：三个版本号登记处（online_cur_version / plugin_version / footer）；v1.8.19 起过滤与名单已迁到 ip_filter.htm
 
 ```html
@@ -10069,7 +10093,9 @@ function listBackups() {
                 const rowId = window.BACKUP_ROWS.push(b.name) - 1;
                 const typeBadge = b.type === 'full'
                     ? '<span class="badge badge-green">全配置</span>'
-                    : '<span class="badge badge-gray">旧版</span>';
+                    : (b.type === 'imported'
+                        ? '<span class="badge badge-purple">导入</span>'
+                        : '<span class="badge badge-gray">旧版</span>');
                 html += `<tr>
                     <td><code style="font-size:11px;">${escapeHtml(b.name)}</code></td>
                     <td style="font-size:12px;color:#6b7280;">${escapeHtml(b.time)}</td>
@@ -11635,7 +11661,7 @@ if __name__ == "__main__":
 ```make
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.8.14
+PKG_VERSION:=1.9.4
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理
@@ -11701,7 +11727,7 @@ FILES = [
      "api_handler 强制 POST；所有拼命令参数必经 shell_escape；csrf_check 403；插件页加 no-store 头防旧 JS"),
     ("files/usr/lib/lua/luci/model/cbi/netmanager/dns_settings.lua", "lua",
      "上网设置 CBI 模型：Map 绑定 /etc/config/dnssettings（wan/lan/dnsmasq/doh 等节 + 应用/备份按钮）",
-     "forward_v4/forward_v6 与 doh.upstream 为 DynamicList；DoH 节带状态灯/测试上游/应用设置按钮；按钮经 api 触发 POST 动作，不再走 GET 路由"),
+     "forward_v4/forward_v6 与 doh.upstream 为 DynamicList；DoH 节带状态灯与「测试上游」按钮；v1.9.4 起全页仅页签栏一个「应用配置」入口；按钮经 api 触发 POST 动作，不再走 GET 路由"),
     ("files/usr/lib/lua/luci/model/cbi/netmanager/dns_staticv6.lua", "lua",
      "静态 IP 分配 CBI 模型：绑定 dhcp.host + 在线客户端速览（四数据源交叉）+ 冲突检测",
      "get_online_devices 四源（dnsmasq 租约/ARP/odhcpd/NDP）；first_opt() 替代 ucode 桥无 get_first；merge 只在 on_before_commit 执行"),
@@ -11719,7 +11745,7 @@ FILES = [
      "CBI 页不加载 common_head，样式必须内联；active 判断带 nil 防护"),
     ("files/usr/lib/lua/luci/view/netmanager/dns_tabs.htm", "html",
      "上网设置卡片式页签栏（v1.9.2）：WAN/LAN与IPv6/DNS转发/DoH/操作五页签 + 常驻应用配置 submit（v1.9.3 起全页唯一总应用入口）",
-     "CBI 四 Map 共用单 form，页签仅视觉分组（隐藏页签输入仍提交）；按 cbi-<config>-<section> 节点 id 定位；localStorage 记忆页签"),
+     "CBI 四 Map 共用单 form，页签仅视觉分组（隐藏页签输入仍提交）；按 cbi-<config>-<section> 节点 id 定位；localStorage 记忆页签；v1.9.4 起按钮属性用 data-pane，避免被 ui.js 的 L.ui.tabs 当成 CBI 面板生成空页签"),
     ("files/usr/lib/lua/luci/view/netmanager/cbi_ui_fix.htm", "html",
      "LuCI widget 运行时补载（v1.9.3）：body 内同步引入 ui.js，缺 cbi_init 时补 cbi.js",
      "iStoreOS istorenas 主题不引入 ui.js，lua CBI 的 data-ui-widget 占位无法生成控件且依赖隐藏失效；上网设置页与静态IP页注入"),
@@ -12109,7 +12135,7 @@ if __name__ == "__main__":
 ### 5.36 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：25 行
+- **规模**：28 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -12122,6 +12148,15 @@ if __name__ == "__main__":
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.9.4 (2026-12-01)
+- **修复页签栏左侧多出一排空白灰框**：v1.9.3 补载 `ui.js` 后，LuCI 的 `L.ui.tabs.init()` 会扫描页面所有 `[data-tab]` 元素当作 CBI 页签面板；页签按钮当时用了 `data-tab`，于是被自动生成一条 `ul.cbi-tabmenu`（5 个 `li`，标题取 `data-tab-title` 为空 → 5 个空白灰块）。改用 `data-pane`（与 IP过滤页一致）后不再被 ui.js 接管。真机无头渲染 + ui.tabs 逻辑复现：旧版生成 1 条 5 项空菜单，新版 0 条。
+- **真正只留一个应用入口**：删除 DoH 节内独立「应用设置」按钮（它只提交 dnssettings + doh_apply，是总「应用配置」的子集），相关文案改为指向页面右上方「应用配置」；全页仅页签栏一个总应用按钮。
+- **修复「导入备份」形同空转**：导入生成 `netmanager-imported-*.tar.gz`，但 `backup_list` 只列 `netmanager-full-*`、`backup_restore`/`backup_delete` 白名单也不含 imported，导致导入后既看不到也恢复/删不掉。三处统一白名单，列表区分「导入」徽标；导入补成员路径预检与同秒防覆盖。
+- **备份批量清理不再误删导入包**：`backup_prune` 原用 `netmanager-*` 通配，会把导入包一并删除；改为只清自建备份，并校验保留数为非负整数。
+- **性能与健壮性**：运行时 DNS 面板的 4 次 `uci get` + 1 次 `cat` 合并为单次 shell 调用（每次渲染少起 4 个进程）；默认值补齐后 `reload` 本 Map cursor，避免首装/升级首屏读到旧快照；补齐值加安全字符集校验，防止 `network` 现值含引号时拼进 shell 被截断。
+- **版本号不再写死**：`tools/bump_version.py` 同步 `istore/app-meta/Makefile` 的 `PKG_VERSION`（此前长期停在 1.8.14）。
+- **真机实测**：导入→列表可见→恢复→删除闭环通过；`backup_prune` 保留导入包；非法文件名/路径穿越被拒；CBI 冒烟展示项与按钮 nil 提交 `uci delete` 调用 0 次；页签模板渲染 5 个 `data-pane`、0 个 `data-tab`；恢复后 DoH/黑白名单/nft/cron/解析全部正常。
+
 ### v1.9.3 (2026-12-01)
 - **修复 WAN 页签输入框/下拉变空高框、依赖隐藏失效**：真机查实 iStoreOS 25.12 的 istorenas 主题模板全程不引入 `ui.js`（`cbi.js` 仅 argon 主题引入），而 Lua CBI 的 Value/ListValue 渲染为 `data-ui-widget` 占位 div，靠 `cbi_init()` 调 `L.ui` 生成真实控件；缺 ui.js 时 widget 循环抛错、其后的依赖隐藏（`cbi_d_update`）也不再执行——属固件级缺陷，本机所有 Lua CBI 页受影响。新增视图 `netmanager/cbi_ui_fix.htm` 在 body 内同步补载 ui.js（缺 cbi.js 时一并补），上网设置页与静态 IP 页均注入；修复后控件正常渲染、PPPoE 账号/密码随上网方式依赖隐藏。
 - **只保留一个「应用配置」按钮**：页签栏常驻按钮与「操作与状态」节内按钮能力完全相同（同触发 `actions._apply` 的 write），节内按钮隐藏渲染（保留 option 供常驻 submit 键触发），全页仅页签栏一个总应用按钮。
@@ -12132,12 +12167,6 @@ if __name__ == "__main__":
 - **修复点「测试上游 / 应用设置 / 应用配置」必弹「某些设置未能保存：共有 3 项设置无法保存：没有可删除的相关项目」**：LuCI CBI 的 AbstractValue 默认 `rmempty=true`，提交时会对「无表单值」的选项执行 uci delete；状态灯 DummyValue 与三个按钮选项从不存 UCI，未点击的按钮+状态灯恰好 3 项每次提交都 delete 失败被记成保存错误。给这 4 个展示/按钮选项显式 `rmempty=false` 后不再触发 delete（真机 parse 模拟：4 选项 nil 提交 del 调用 0 次）。
 - **上网设置页改卡片式页签**（对齐 IP过滤页观感）：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS（DoH）/ 操作与状态 五页签，localStorage 记忆；CBI 四个 Map 本就共用一个 form，页签只做视觉分组、隐藏页签输入仍随表单提交；页签栏右侧常驻「应用配置」按钮任意页签可一键应用；有校验错误时自动跳到含错误页签。页面过长问题消除。
 - **验证**：CBI 冒烟 33 选项 0 失败；页签模板无头渲染通过、内联 JS node 语法检查通过；DoH 功能链路不受影响。
-
-### v1.9.1 (2026-12-01)
-- **DoH 上游可自定义**：上网设置页「WAN 侧加密 DNS」节新增「DoH 上游地址」多行输入（UCI list `dnssettings.doh.upstream`），默认阿里+腾讯，可增删自定义地址；校验 https:// 前缀、禁空格/引号、去重、至少保留一条。每条地址对应一个 https-dns-proxy 实例（127.0.0.1:5053 起递增），dnsmasq 自动跟随；老版本升级自动补默认列表。
-- **通用上游探测**：健康探测改 RFC8484 wireformat POST 直连（标准 DoH 均支持，免疫缓存），失败再退 JSON 接口兜底；`doh_test` 一键输出全部已配置上游逐条 ok/fail + 路由器解析结果，看门狗按「全部上游挂」判定回退，不再写死两家。
-- **按钮语义修正**：「测试上游」按钮一键完成全部测试（普通样式）；原蓝色「测试 DoH 上游」按钮改为「应用设置」，点击即提交本节 UCI 并收敛 DoH 开关/上游/劫持/严格模式；状态灯显示上游条数。页面文案、README、方案文档同步更新。
-- **真机验证**：默认/自定义（360 通过、cloudflare 境内按预期失败）逐条探测、4 实例端口递增与删减收敛、全挂回退/恢复、CBI 冒烟 33 选项 0 失败、上游校验 5 用例、两按钮 write 实跑、关闭无残留、黑名单完好，全链路通过。
 
 
 ```
@@ -12251,13 +12280,13 @@ dist/
 ### 5.40 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：449 行
+- **规模**：450 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.3
+> 版本：v1.9.4
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -12306,14 +12335,14 @@ dist/
 
 ### 上网设置（原 luci-app-dnssettings，CBI 标准表单）
 
-8. **上网设置**（v1.9.2 起卡片式页签：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态，记忆选择；v1.9.3 起页签栏常驻「应用配置」为全页唯一总应用入口，并补载 ui.js 修复固件主题缺失导致的控件不渲染）：
+8. **上网设置**（v1.9.2 起卡片式页签：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态，记忆选择；v1.9.3 起页签栏常驻「应用配置」为全页唯一总应用入口，并补载 ui.js 修复固件主题缺失导致的控件不渲染；v1.9.4 起页签按钮用 `data-pane`，避免被 ui.js 当成 CBI 页签而多出一排空白框）：
    - WAN 口上网方式：PPPoE 拨号 / DHCP 自动获取 / 静态 IP
    - LAN 口地址：LAN 口 IP 地址与子网掩码
    - IPv6 获取与分发：WAN 前缀请求长度（PD）+ LAN 分发模式（状态化 / SLAAC / 中继 / 关闭）
    - WAN 口上游 DNS：PPPoE/DHCP 拨号自定义 IPv4/IPv6 DNS，或使用运营商下发（peerdns）
    - LAN 口设备 DNS：通过 DHCP option 6 与 RA 强制下发自定义 DNS，或走路由器缓存
    - dnsmasq 全局转发：统一配置上游解析服务器
-   - WAN 侧加密 DNS（DoH，可选）：开关 + 上游地址可自定义（默认阿里+腾讯，每行一条 https:// 地址）；「测试上游」一键直连探测全部上游与路由器解析；本节独立「应用设置」按钮点击即生效；全挂自动回退明文、恢复自动切回（严格模式可选）；53 劫持可选默认关（页面明示风险）；不开启不安装任何额外依赖
+   - WAN 侧加密 DNS（DoH，可选）：开关 + 上游地址可自定义（默认阿里+腾讯，每行一条 https:// 地址）；「测试上游」一键直连探测全部上游与路由器解析；改完点页签栏「应用配置」统一生效（v1.9.4 起节内不再有独立应用按钮）；全挂自动回退明文、恢复自动切回（严格模式可选）；53 劫持可选默认关（页面明示风险）；不开启不安装任何额外依赖
    - 配置备份：一键备份当前系统 network/dhcp 配置到 `/root/backup/`
    - 应用配置：一键写入系统并重启 network/dnsmasq/odhcpd
 9. **静态 IP 分配（IPv4 + IPv6）**：基于 MAC 绑定 IPv4 地址 / hostid / ip6 / DUID，支持在线客户端一键绑定与解绑、自动合并重复条目、在线状态显示、地址与 hostid 冲突检测；公网 GUA 随运营商前缀变化，静态 IPv6 仅允许绑定 ULA 后缀
@@ -12535,11 +12564,11 @@ netmanager reload     # 重载防火墙
 
 # 备份管理
 netmanager backup                    # 立即备份整插件配置（5 个 UCI 配置 + /etc/netmanager 黑名单/白名单列表）
-netmanager backup_list               # 查看所有备份
-netmanager backup_restore <文件名>   # 从备份恢复
+netmanager backup_list               # 查看所有备份（自建 netmanager-full-*、导入 netmanager-imported-*、旧版 firewall-*.bak）
+netmanager backup_restore <文件名>   # 从备份恢复（三种命名都支持，可传整路径）
 netmanager backup_delete <文件名>    # 删除备份
-netmanager backup_import <文件名>     # 将已上传的备份包导入备份目录（校验 tar.gz 与配置内容）
-netmanager backup_prune [保留数]     # 清理旧备份，默认保留最近 20 份
+netmanager backup_import <文件名>     # 将已上传的备份包导入备份目录（校验 tar.gz、成员路径与配置内容；v1.9.4 起导入包可在列表里恢复/删除）
+netmanager backup_prune [保留数]     # 清理旧的自建备份，默认保留最近 20 份；导入的备份不参与清理
 
 # 插件管理
 netmanager upload_file <文件名>      # 上传文件（通过stdin）
@@ -12588,7 +12617,7 @@ netmanager static_unbind <MAC>                        # 按 MAC 删除全部静�
 netmanager doh_status                          # 开关/回退态/进程数/上游条数/dnsmasq 模式
 netmanager doh_enable                          # 开启（按需装 https-dns-proxy + 写配置 + 探测验证）
 netmanager doh_disable                         # 关闭（停服务 + 还原明文上游 + 清看门狗 cron）
-netmanager doh_apply                           # 按 UCI 开关收敛（幂等，页面「应用设置」调用）
+netmanager doh_apply                           # 按 UCI 开关收敛（幂等，页面「应用配置」调用）
 netmanager doh_test                            # 一键直连测试全部已配置上游 + 路由器解析
 netmanager doh_watch                           # 看门狗（cron */5）：全挂回退明文、恢复切回、进程自愈
 
@@ -12684,21 +12713,22 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.3（2026-12-01）**
+**最近一版：v1.9.4（2026-12-01）**
+
+- **修复页签栏左侧一排空白灰框**：补载 ui.js 后 `L.ui.tabs` 把带 `data-tab` 的页签按钮当成 CBI 面板，自动生成一条空标题 `cbi-tabmenu`；改用 `data-pane`（与 IP过滤页一致）
+- **真正只留一个应用入口**：删除 DoH 节内独立「应用设置」按钮（能力是总「应用配置」的子集），文案统一指向页签栏按钮
+- **修复「导入备份」空转**：导入包此前不列出、不能恢复/删除；list/restore/delete 统一白名单并加「导入」徽标，导入补路径预检与同秒防覆盖；`backup_prune` 只清自建备份，不再误删导入包
+- **性能/健壮性**：运行时 DNS 面板 5 次进程合并为 1 次；默认值补齐后 reload cursor；补齐值加安全字符集校验；`bump_version.py` 同步 iStore 元数据版本号
+
+**v1.9.3（2026-12-01）**
 
 - **修复 WAN 页签空高框/依赖隐藏失效**：固件 istorenas 主题不引入 ui.js 致 Lua CBI widget 不渲染（固件级缺陷）；新增 cbi_ui_fix.htm 补载 ui.js/cbi.js，上网设置页与静态 IP 页均注入
-- **全页只留一个「应用配置」**：页签栏常驻按钮为唯一应用入口，节内重复按钮隐藏
 - **卸载/备份补全**：备份/恢复纳入白名单列表；恢复后 network reload + DoH 收敛；卸载 full 清插件生成的 https-dns-proxy 配置；restore/delete 兼容整路径；同秒备份防覆盖。真机卸载→重装→恢复闭环实测通过
 
 **v1.9.2（2026-12-01）**
 
 - **修复提交误报「3 项设置无法保存：没有可删除的相关项目」**：CBI 默认 rmempty=true 会对不存 UCI 的状态灯/按钮选项执行 delete 失败；4 个展示/按钮选项改 rmempty=false
 - **上网设置页改卡片式页签**：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态五页签（记忆选择），页签栏常驻「应用配置」；单 form 语义不变，页面不再一屏拉到底
-
-**v1.9.1（2026-12-01）**
-
-- **DoH 上游可自定义**：上网设置页新增「DoH 上游地址」多行输入（默认阿里+腾讯，可增删，校验 https:// 前缀/去重/至少一条），每条地址一个本地加密代理实例；探测改 RFC8484 wireformat 通用直连（JSON 兜底），任意标准 DoH 地址均可测试与看门狗判定
-- **按钮语义修正**：「测试上游」一键测全部已保存上游+路由器解析；原蓝色测试按钮改为「应用设置」，点击即保存并应用本节设置；页面文案与全部文档同步更新
 
 
 ## 许可证
