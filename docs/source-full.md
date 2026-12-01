@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.8.25"
+PLUGIN_VERSION="1.8.26"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -8380,7 +8380,7 @@ loadAccessLog();
 ### 5.16 files/usr/lib/lua/luci/view/netmanager/ip_filter.htm
 
 - **用途**：IP过滤页（v1.8.19 新增）：中国 IPv4 / IPv6 访问限制 + 手动黑名单 / 白名单，四个子页签切换
-- **规模**：622 行
+- **规模**：633 行
 - **维护要点**：四个页签由 nmSwitchPane/nmInitPanes 控制（localStorage 记忆）；四块内容从 settings.htm 迁入，JS 同步迁入本页
 
 ```html
@@ -8573,10 +8573,21 @@ loadAccessLog();
             </div>
         </div>
         </div><!-- /nm_pane_white -->
+
+        <!-- 操作回显（v1.8.26）：v1.8.19 把黑名单/白名单/中国IP限制从设置页搬过来时漏了这个容器，
+             导致所有操作后端已成功、前端却抛 Cannot set properties of null 并弹「xx失败」 -->
+        <div id="action_result" class="netmanager-result"></div>
     </div>
     <div class="footer-sign">网络管理插件 v<%+netmanager/ver%></div>
 </div>
 <script>
+// 操作结果回显：容器缺失时静默跳过，绝不让 UI 渲染异常把一次成功的后端操作报成「失败」
+function showResult(data) {
+    const el = document.getElementById('action_result');
+    if (!el) return;
+    el.innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+}
+
 // ========== 中国IPv4访问限制 ==========
 function loadChinaStatus() {
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_status'})
@@ -8646,7 +8657,7 @@ function saveChinaUrl() {
     if (!/^https?:\/\//.test(url)) { alert('链接必须以 http:// 或 https:// 开头'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_set_url&url=' + encodeURIComponent(url)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
     });
 }
 
@@ -8656,7 +8667,7 @@ function saveChinaAllowWan() {
     const val = el && el.checked ? '1' : '0';
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_set_allow_wan&value=' + val})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         loadChinaStatus();
     });
 }
@@ -8670,7 +8681,7 @@ function saveChinaCron() {
     }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_set_cron&cron=' + encodeURIComponent(cron)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadChinaStatus, 300);
     });
 }
@@ -8687,7 +8698,7 @@ function enableChinaFilter() {
     setChinaBtns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_enable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChinaStatus(); setChinaBtns(true); }, 600);
     }).catch(e => { setChinaBtns(true); alert('启用失败: ' + e.message); });
 }
@@ -8697,7 +8708,7 @@ function disableChinaFilter() {
     setChinaBtns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_disable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChinaStatus(); setChinaBtns(true); }, 400);
     }).catch(e => { setChinaBtns(true); alert('关闭失败: ' + e.message); });
 }
@@ -8706,7 +8717,7 @@ function updateChinaFilter() {
     setChinaBtns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_update'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChinaStatus(); setChinaBtns(true); }, 600);
     }).catch(e => { setChinaBtns(true); alert('更新失败: ' + e.message); });
 }
@@ -8761,7 +8772,7 @@ function saveChina6Url() {
     if (!/^https?:\/\//.test(url)) { alert('链接必须以 http:// 或 https:// 开头'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_set_url&url=' + encodeURIComponent(url)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
     });
 }
 
@@ -8774,7 +8785,7 @@ function saveChina6Cron() {
     }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_set_cron&cron=' + encodeURIComponent(cron)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadChina6Status, 300);
     });
 }
@@ -8791,7 +8802,7 @@ function enableChina6Filter() {
     setChina6Btns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_enable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChina6Status(); setChina6Btns(true); }, 600);
     }).catch(e => { setChina6Btns(true); alert('启用失败: ' + e.message); });
 }
@@ -8801,7 +8812,7 @@ function disableChina6Filter() {
     setChina6Btns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_disable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChina6Status(); setChina6Btns(true); }, 400);
     }).catch(e => { setChina6Btns(true); alert('关闭失败: ' + e.message); });
 }
@@ -8810,7 +8821,7 @@ function updateChina6Filter() {
     setChina6Btns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_update'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChina6Status(); setChina6Btns(true); }, 600);
     }).catch(e => { setChina6Btns(true); alert('更新失败: ' + e.message); });
 }
@@ -8867,7 +8878,7 @@ function addBlacklistEntry() {
     if (!ip) { alert('请输入 IP 或 CIDR 网段'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=blacklist_add&ip=' + encodeURIComponent(ip)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         if (data.indexOf('已拉黑') >= 0) document.getElementById('ban_input').value = '';
         setTimeout(loadBlacklist, 300);
     }).catch(e => alert('添加失败: ' + e.message));
@@ -8880,7 +8891,7 @@ function deleteBlacklistEntry(family, idx) {
     if (!confirm('确定从黑名单移除该条目吗？\n\n' + entry)) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=blacklist_del&ip=' + encodeURIComponent(entry)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadBlacklist, 300);
     }).catch(e => alert('删除失败: ' + e.message));
 }
@@ -8889,7 +8900,7 @@ function clearBlacklist(family) {
     if (!confirm('确定清空 ' + (family === 'v4' ? 'IPv4' : 'IPv6') + ' 黑名单吗？此操作不可撤销。')) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=blacklist_clear&family=' + encodeURIComponent(family)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadBlacklist, 300);
     }).catch(e => alert('清空失败: ' + e.message));
 }
@@ -8971,7 +8982,7 @@ function addWhitelistEntry() {
     if (!ip) { alert('请输入 IP 或 CIDR 网段'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=whitelist_add&ip=' + encodeURIComponent(ip)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         if (data.indexOf('已加入白名单') >= 0) document.getElementById('wl_input').value = '';
         setTimeout(loadWhitelist, 300);
     }).catch(e => alert('添加失败: ' + e.message));
@@ -8984,7 +8995,7 @@ function deleteWhitelistEntry(family, idx) {
     if (!confirm('确定从白名单移除该条目吗？\n\n' + entry)) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=whitelist_del&ip=' + encodeURIComponent(entry)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadWhitelist, 300);
     }).catch(e => alert('删除失败: ' + e.message));
 }
@@ -8993,7 +9004,7 @@ function clearWhitelist(family) {
     if (!confirm('确定清空 ' + (family === 'v4' ? 'IPv4' : 'IPv6') + ' 白名单吗？此操作不可撤销。')) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=whitelist_clear&family=' + encodeURIComponent(family)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadWhitelist, 300);
     }).catch(e => alert('清空失败: ' + e.message));
 }
@@ -11549,6 +11560,9 @@ if __name__ == "__main__":
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.8.26 (2026-12-01)
+- **修复「IP过滤」页所有操作都弹「添加失败 / 删除失败: Cannot set properties of null (setting 'innerHTML')」**：v1.8.19 把黑名单 / 白名单 / 中国IP限制从设置页搬进新页面 `ip_filter.htm` 时，漏了带回显容器 `<div id="action_result">`，而页面里 17 处操作成功后都往它写结果——于是后端其实已经执行成功（真机核对：点 × 删除后条目已从 `blacklist_v4.list` 和 nft 集合里消失），前端却在渲染回显时抛错，被 `.catch` 当成失败弹窗，列表也停在旧状态不刷新。修复：页面底部补上该容器（4 个页签共用），17 处改成容错的 `showResult()`，容器缺失也不会把一次成功的操作报成失败。
+
 ### v1.8.25 (2026-11-30)
 - **Release 页只放本次更新说明**：`build.yml` 的 Release body 精简成「版本号 + 当前版本更新日志」，去掉功能清单、安装方法、命令行用法等长文，同时关掉 GitHub 自动生成的 `generate_release_notes`（不再混入 Contributors 列表）。以后 Releases 页面逐版清清爽爽，长文档统一回 README 看。
 - **更新日志固定保留最近 3 版**：新增 `tools/trim_changelog.py`，`docs/CHANGELOG.md` 超过 3 版的历史段落自动挪到 `docs/CHANGELOG-archive.md`（按版本倒序、按标题去重、可重复执行，不会丢历史）。
@@ -11557,9 +11571,6 @@ if __name__ == "__main__":
 ### v1.8.24 (2026-11-30)
 - **修复 25.12 上打开「静态IP分配」/「上网设置」报 `module 'uci' not found`（issue #4）**：25.12 起 LuCI 默认镜像不带 Lua 运行时，装了 `luci-compat` 后 controller 能注册，但 CBI 模型里 `require "uci"` 依赖的是 Lua 的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它——于是打开任何 CBI 页都会在 `ucodebridge.lua` 抛 `module 'uci' not found`。修复方式是把 `libuci-lua` 写进包依赖：`.apk`（`tools/build_apk.sh`）与 `.ipk`（`tools/build_ipk.py`）的 Depends 都补上，`apk`/`opkg` 安装时自动从源里拉。用 `.tar.gz` 脚本手装的，需先手动 `apk add libuci-lua`。
 - **README 补「运行依赖」说明**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「脚本手装需自备」。
-
-### v1.8.23 (2026-11-27)
-- **系统概览 IPv6 文案澄清（显示逻辑未改）**：`WAN IPv6（全局地址）` 改标为「WAN IPv6 地址（运营商 IA_NA /64）」，`PD 前缀` 改标为「PD 前缀（IA_PD 委派给内网）」，说明文字写明两者是运营商两套独立分配、前缀不同段属正常，本页显示的是接口真实地址、不由 PD 推算。真机核对：`pppoe-wan` 上 `inet6 .../64 scope global` 与 `ubus network.interface.wan6` 的 `ipv6-prefix`（/60，`assigned.lan` 同段）确实不同段，页面数值无误。
 
 
 ```
@@ -11655,7 +11666,7 @@ VERSION=1.8.14 RELEASE=1 OUT=dist bash tools/build_apk.sh
 ### 5.37 .gitignore
 
 - **用途**：忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来
-- **规模**：12 行
+- **规模**：7 行
 - **维护要点**：新增构建输出目录时同步补一条
 
 ```text
@@ -11666,11 +11677,6 @@ docs/source_part.md
 *.ipk
 *.apk
 dist/
-# trae-context 本地上下文记忆（不入库）
-.trae-context/
-
-# Trae 本地规则/设置（不入库）
-.trae/
 
 
 ```
@@ -11684,7 +11690,7 @@ dist/
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.8.25
+> 版本：v1.8.26
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -12101,7 +12107,11 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.8.25（2026-11-30）**
+**最近一版：v1.8.26（2026-12-01）**
+
+- **修复「IP过滤」页加黑 / 删黑 / 白名单 / 中国IP限制开关全弹「xx失败: Cannot set properties of null (setting 'innerHTML')」**：v1.8.19 搬页面时漏了回显容器 `#action_result`，后端其实已成功、前端渲染时报错被当成失败。已补回容器并把 17 处回显改成容错写法
+
+**v1.8.25（2026-11-30）**
 
 - **Release 页只放更新说明**：`build.yml` 的 body 精简成「版本号 + 当前版本日志」，去掉功能清单/安装方法/命令行用法，并关闭 GitHub 自动生成的 release notes（不再混入 Contributors 列表）
 - **更新日志固定 3 版**：新增 `tools/trim_changelog.py`，超过 3 版的历史段落自动挪到 `docs/CHANGELOG-archive.md`（按版本倒序、按标题去重、可重复执行，不丢历史）
@@ -12111,10 +12121,6 @@ IPv4（每行一个 CIDR）：
 
 - **修复 25.12 上「静态IP分配」「上网设置」报 `module 'uci' not found`（issue #4）**：CBI 页面里 `require "uci"` 依赖的是 `libuci-lua` 提供的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它；apk / ipk 依赖清单已补上该包，安装时自动补齐，脚本手装的需先 `apk add libuci-lua`
 - **README 补「运行依赖」段**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「tar.gz 脚本手装需自备」
-
-**v1.8.23（2026-11-27）**
-
-- **概览 IPv6 文案澄清**：`WAN IPv6` 行改标为「运营商 IA_NA /64」，`PD 前缀` 行标注「IA_PD 委派给内网」，说明文字明确两者是运营商两套独立分配、不同段属正常，避免被误读成显示错误
 
 
 ## 许可证

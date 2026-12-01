@@ -187,10 +187,21 @@
             </div>
         </div>
         </div><!-- /nm_pane_white -->
+
+        <!-- 操作回显（v1.8.26）：v1.8.19 把黑名单/白名单/中国IP限制从设置页搬过来时漏了这个容器，
+             导致所有操作后端已成功、前端却抛 Cannot set properties of null 并弹「xx失败」 -->
+        <div id="action_result" class="netmanager-result"></div>
     </div>
     <div class="footer-sign">网络管理插件 v<%+netmanager/ver%></div>
 </div>
 <script>
+// 操作结果回显：容器缺失时静默跳过，绝不让 UI 渲染异常把一次成功的后端操作报成「失败」
+function showResult(data) {
+    const el = document.getElementById('action_result');
+    if (!el) return;
+    el.innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+}
+
 // ========== 中国IPv4访问限制 ==========
 function loadChinaStatus() {
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_status'})
@@ -260,7 +271,7 @@ function saveChinaUrl() {
     if (!/^https?:\/\//.test(url)) { alert('链接必须以 http:// 或 https:// 开头'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_set_url&url=' + encodeURIComponent(url)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
     });
 }
 
@@ -270,7 +281,7 @@ function saveChinaAllowWan() {
     const val = el && el.checked ? '1' : '0';
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_set_allow_wan&value=' + val})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         loadChinaStatus();
     });
 }
@@ -284,7 +295,7 @@ function saveChinaCron() {
     }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_set_cron&cron=' + encodeURIComponent(cron)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadChinaStatus, 300);
     });
 }
@@ -301,7 +312,7 @@ function enableChinaFilter() {
     setChinaBtns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_enable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChinaStatus(); setChinaBtns(true); }, 600);
     }).catch(e => { setChinaBtns(true); alert('启用失败: ' + e.message); });
 }
@@ -311,7 +322,7 @@ function disableChinaFilter() {
     setChinaBtns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_disable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChinaStatus(); setChinaBtns(true); }, 400);
     }).catch(e => { setChinaBtns(true); alert('关闭失败: ' + e.message); });
 }
@@ -320,7 +331,7 @@ function updateChinaFilter() {
     setChinaBtns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china_filter_update'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChinaStatus(); setChinaBtns(true); }, 600);
     }).catch(e => { setChinaBtns(true); alert('更新失败: ' + e.message); });
 }
@@ -375,7 +386,7 @@ function saveChina6Url() {
     if (!/^https?:\/\//.test(url)) { alert('链接必须以 http:// 或 https:// 开头'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_set_url&url=' + encodeURIComponent(url)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
     });
 }
 
@@ -388,7 +399,7 @@ function saveChina6Cron() {
     }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_set_cron&cron=' + encodeURIComponent(cron)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadChina6Status, 300);
     });
 }
@@ -405,7 +416,7 @@ function enableChina6Filter() {
     setChina6Btns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_enable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChina6Status(); setChina6Btns(true); }, 600);
     }).catch(e => { setChina6Btns(true); alert('启用失败: ' + e.message); });
 }
@@ -415,7 +426,7 @@ function disableChina6Filter() {
     setChina6Btns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_disable'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChina6Status(); setChina6Btns(true); }, 400);
     }).catch(e => { setChina6Btns(true); alert('关闭失败: ' + e.message); });
 }
@@ -424,7 +435,7 @@ function updateChina6Filter() {
     setChina6Btns(false);
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=china6_filter_update'})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(() => { loadChina6Status(); setChina6Btns(true); }, 600);
     }).catch(e => { setChina6Btns(true); alert('更新失败: ' + e.message); });
 }
@@ -481,7 +492,7 @@ function addBlacklistEntry() {
     if (!ip) { alert('请输入 IP 或 CIDR 网段'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=blacklist_add&ip=' + encodeURIComponent(ip)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         if (data.indexOf('已拉黑') >= 0) document.getElementById('ban_input').value = '';
         setTimeout(loadBlacklist, 300);
     }).catch(e => alert('添加失败: ' + e.message));
@@ -494,7 +505,7 @@ function deleteBlacklistEntry(family, idx) {
     if (!confirm('确定从黑名单移除该条目吗？\n\n' + entry)) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=blacklist_del&ip=' + encodeURIComponent(entry)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadBlacklist, 300);
     }).catch(e => alert('删除失败: ' + e.message));
 }
@@ -503,7 +514,7 @@ function clearBlacklist(family) {
     if (!confirm('确定清空 ' + (family === 'v4' ? 'IPv4' : 'IPv6') + ' 黑名单吗？此操作不可撤销。')) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=blacklist_clear&family=' + encodeURIComponent(family)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadBlacklist, 300);
     }).catch(e => alert('清空失败: ' + e.message));
 }
@@ -585,7 +596,7 @@ function addWhitelistEntry() {
     if (!ip) { alert('请输入 IP 或 CIDR 网段'); return; }
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=whitelist_add&ip=' + encodeURIComponent(ip)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         if (data.indexOf('已加入白名单') >= 0) document.getElementById('wl_input').value = '';
         setTimeout(loadWhitelist, 300);
     }).catch(e => alert('添加失败: ' + e.message));
@@ -598,7 +609,7 @@ function deleteWhitelistEntry(family, idx) {
     if (!confirm('确定从白名单移除该条目吗？\n\n' + entry)) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=whitelist_del&ip=' + encodeURIComponent(entry)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadWhitelist, 300);
     }).catch(e => alert('删除失败: ' + e.message));
 }
@@ -607,7 +618,7 @@ function clearWhitelist(family) {
     if (!confirm('确定清空 ' + (family === 'v4' ? 'IPv4' : 'IPv6') + ' 白名单吗？此操作不可撤销。')) return;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=whitelist_clear&family=' + encodeURIComponent(family)})
     .then(r => r.text()).then(data => {
-        document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
+        showResult(data);
         setTimeout(loadWhitelist, 300);
     }).catch(e => alert('清空失败: ' + e.message));
 }

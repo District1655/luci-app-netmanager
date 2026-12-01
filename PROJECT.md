@@ -374,7 +374,7 @@ dnssettings-apply.sh 执行流程：
 | §5.13 | `files/usr/lib/lua/luci/view/netmanager/firewall_rules.htm` | 251 行 | 防火墙规则管理页：自定义规则增删改 + 常用模板一键应用 + 源IP/目的IP 列 | IPv6 放行规则不在此页渲染（v1.8.13 移至端口转发页），保留迁移提示 |
 | §5.14 | `files/usr/lib/lua/luci/view/netmanager/ssh_log.htm` | 103 行 | SSH 登录日志页：成功/失败记录 + 失败 IP Top10 + 自动刷新 | 所有字段写 DOM 前转义（v1.4.4 修存储型 XSS） |
 | §5.15 | `files/usr/lib/lua/luci/view/netmanager/access_log.htm` | 171 行 | 端口访问日志页：活跃连接 / 入站出站计数 / 拦截统计 | 统一走 nmFetch；footer 版本号（登记处 5） |
-| §5.16 | `files/usr/lib/lua/luci/view/netmanager/ip_filter.htm` | 622 行 | IP过滤页（v1.8.19 新增）：中国 IPv4 / IPv6 访问限制 + 手动黑名单 / 白名单，四个子页签切换 | 四个页签由 nmSwitchPane/nmInitPanes 控制（localStorage 记忆）；四块内容从 settings.htm 迁入，JS 同步迁入本页 |
+| §5.16 | `files/usr/lib/lua/luci/view/netmanager/ip_filter.htm` | 633 行 | IP过滤页（v1.8.19 新增）：中国 IPv4 / IPv6 访问限制 + 手动黑名单 / 白名单，四个子页签切换 | 四个页签由 nmSwitchPane/nmInitPanes 控制（localStorage 记忆）；四块内容从 settings.htm 迁入，JS 同步迁入本页 |
 | §5.17 | `files/usr/lib/lua/luci/view/netmanager/settings.htm` | 673 行 | 设置页：默认转发目标 / 系统工具 / 备份恢复 / 在线更新 / 插件更新 / 运行日志 / 卸载 | 三个版本号登记处（online_cur_version / plugin_version / footer）；v1.8.19 起过滤与名单已迁到 ip_filter.htm |
 | §5.18 | `files/etc/config/netmanager` | 17 行 | 防火墙模块 UCI 配置：默认目标 IP / 日志开关 / 中国 IPv4·IPv6 过滤参数 / 更新镜像 | china_filter_url/cron 与 china6_filter_url/cron 默认值即官方订阅源 |
 | §5.19 | `files/etc/config/dnssettings` | 22 行 | 上网设置模块 UCI 配置：wan / lan / dnsmasq / actions 四节 | wan/lan/dnsmasq 三节由 dns_settings.lua 绑定；actions 为按钮占位 |
@@ -395,7 +395,7 @@ dnssettings-apply.sh 执行流程：
 | §5.34 | `docs/CHANGELOG.md` | 20 行 | 最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源 | 段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪 |
 | §5.35 | `docs/istore-publish.md` | 51 行 | iStore 上架与自动发版说明：一次性 Secret 配置、日常发版流程、本地出包、常见问题 | 与 README「构建与发版」章节互补，改动流水线时两边同步 |
 | §5.36 | `.gitattributes` | 15 行 | git 属性：强制文本文件 LF（路由器 BusyBox ash 不能吃 CRLF） | 二进制文件单独标注；CRLF 警告可忽略 |
-| §5.37 | `.gitignore` | 12 行 | 忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来 | 新增构建输出目录时同步补一条 |
+| §5.37 | `.gitignore` | 7 行 | 忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来 | 新增构建输出目录时同步补一条 |
 | §5.38 | `README.md` | 438 行 | 用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志 | L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要 |
 
 > 需要看某个文件的完整内容或某段实现，直接翻 [`docs/source-full.md`](source-full.md) 对应 §5.x 小节；
