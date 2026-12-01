@@ -11,15 +11,13 @@ local function trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 -- 第一部分：上网设置（WAN口 + LAN口，绑定 network 配置）
 -- v1.6.1：隐藏 Map 级别标题栏，统一用 section 级别标题（灰色标题栏）
 -- ============================================================
-m = Map("network", nil,
-    translate("统一管理 WAN 口上网方式、LAN 口地址与 DNS 服务器。修改后点击「应用配置」生效。")
-    .. "<br><em style='color:#6b7280;font-size:12px;'>"
-    .. translate("修改 WAN/LAN 口设置会重载网络服务，期间可能短暂断网；DNS 配置应用前自动备份到 /root/backup/。")
-    .. "</em>")
+m = Map("network", nil, nil)
 m.pageaction = false  -- v1.8.6：关闭本 Map 默认保存按钮，统一由底部「应用配置」提交
 
 -- v1.4.6 修复：CBI 页面缺少页内导航，注入导航模板
 m:append(Template("netmanager/cbi_nav"))
+-- v1.9.2：卡片式页签栏（WAN/LAN与IPv6/DNS转发/DoH/操作），说明文案移入页签栏下方
+m:append(Template("netmanager/dns_tabs"))
 
 -- ---------- WAN 口上网方式 ----------
 s = m:section(NamedSection, "wan", "interface", translate("WAN 口上网方式"),
@@ -289,6 +287,7 @@ s.description = translate("可选能力：开启后路由器自身发出的 DNS 
 
 o = s:option(DummyValue, "_doh_state", translate("当前状态"))
 o.rawhtml = true
+o.rmempty = false  -- v1.9.2：展示项不参与保存，避免提交时 uci delete 报「没有可删除的相关项目」
 o.cfgvalue = function()
     local out = luci.sys.exec("/usr/sbin/netmanager doh_status 2>/dev/null") or ""
     local en = out:match("ENABLED=(%d)") or "0"
@@ -343,6 +342,7 @@ o.description = translate("开启后全部 DoH 上游均不可用时仅告警、
 o = s:option(Button, "_doh_test", translate("测试上游"))
 o.inputtitle = translate("测试上游")
 o.inputstyle = "action"
+o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
 o.description = translate("一键测试全部已保存的 DoH 上游与路由器自身解析（直连探测，不受缓存影响）；新改的地址请先点「应用设置」再测试。")
 o.write = function()
     local out = luci.sys.exec("/usr/sbin/netmanager doh_test 2>&1") or ""
@@ -352,6 +352,7 @@ end
 o = s:option(Button, "_doh_apply", translate("应用设置"))
 o.inputtitle = translate("应用设置")
 o.inputstyle = "apply"
+o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
 o.description = translate("保存并立即应用本节设置（开关、上游地址、劫持与严格模式）：开启时按需安装依赖并切换加密上游，关闭时停止服务并还原明文。")
 o.write = function()
     m2.uci:commit("dnssettings")
@@ -386,6 +387,7 @@ end
 o = s:option(Button, "_apply", translate("应用配置"))
 o.inputtitle = translate("应用配置")
 o.inputstyle = "apply"
+o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
 o.write = function()
     -- v1.8.6：四个 Map 各持独立 cursor，需逐一提交（WAN/LAN 属 network，IPv6/DNS 属 dnssettings）
     m.uci:commit("network")        -- WAN 上网方式

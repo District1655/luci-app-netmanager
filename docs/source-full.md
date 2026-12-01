@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.1"
+PLUGIN_VERSION="1.9.2"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -6146,7 +6146,7 @@ end
 ### 5.5 files/usr/lib/lua/luci/model/cbi/netmanager/dns_settings.lua
 
 - **用途**：上网设置 CBI 模型：Map 绑定 /etc/config/dnssettings（wan/lan/dnsmasq/doh 等节 + 应用/备份按钮）
-- **规模**：503 行
+- **规模**：505 行
 - **维护要点**：forward_v4/forward_v6 与 doh.upstream 为 DynamicList；DoH 节带状态灯/测试上游/应用设置按钮；按钮经 api 触发 POST 动作，不再走 GET 路由
 
 ```lua
@@ -6163,15 +6163,13 @@ local function trim(s) return (s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 -- 第一部分：上网设置（WAN口 + LAN口，绑定 network 配置）
 -- v1.6.1：隐藏 Map 级别标题栏，统一用 section 级别标题（灰色标题栏）
 -- ============================================================
-m = Map("network", nil,
-    translate("统一管理 WAN 口上网方式、LAN 口地址与 DNS 服务器。修改后点击「应用配置」生效。")
-    .. "<br><em style='color:#6b7280;font-size:12px;'>"
-    .. translate("修改 WAN/LAN 口设置会重载网络服务，期间可能短暂断网；DNS 配置应用前自动备份到 /root/backup/。")
-    .. "</em>")
+m = Map("network", nil, nil)
 m.pageaction = false  -- v1.8.6：关闭本 Map 默认保存按钮，统一由底部「应用配置」提交
 
 -- v1.4.6 修复：CBI 页面缺少页内导航，注入导航模板
 m:append(Template("netmanager/cbi_nav"))
+-- v1.9.2：卡片式页签栏（WAN/LAN与IPv6/DNS转发/DoH/操作），说明文案移入页签栏下方
+m:append(Template("netmanager/dns_tabs"))
 
 -- ---------- WAN 口上网方式 ----------
 s = m:section(NamedSection, "wan", "interface", translate("WAN 口上网方式"),
@@ -6441,6 +6439,7 @@ s.description = translate("可选能力：开启后路由器自身发出的 DNS 
 
 o = s:option(DummyValue, "_doh_state", translate("当前状态"))
 o.rawhtml = true
+o.rmempty = false  -- v1.9.2：展示项不参与保存，避免提交时 uci delete 报「没有可删除的相关项目」
 o.cfgvalue = function()
     local out = luci.sys.exec("/usr/sbin/netmanager doh_status 2>/dev/null") or ""
     local en = out:match("ENABLED=(%d)") or "0"
@@ -6495,6 +6494,7 @@ o.description = translate("开启后全部 DoH 上游均不可用时仅告警、
 o = s:option(Button, "_doh_test", translate("测试上游"))
 o.inputtitle = translate("测试上游")
 o.inputstyle = "action"
+o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
 o.description = translate("一键测试全部已保存的 DoH 上游与路由器自身解析（直连探测，不受缓存影响）；新改的地址请先点「应用设置」再测试。")
 o.write = function()
     local out = luci.sys.exec("/usr/sbin/netmanager doh_test 2>&1") or ""
@@ -6504,6 +6504,7 @@ end
 o = s:option(Button, "_doh_apply", translate("应用设置"))
 o.inputtitle = translate("应用设置")
 o.inputstyle = "apply"
+o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
 o.description = translate("保存并立即应用本节设置（开关、上游地址、劫持与严格模式）：开启时按需安装依赖并切换加密上游，关闭时停止服务并还原明文。")
 o.write = function()
     m2.uci:commit("dnssettings")
@@ -6538,6 +6539,7 @@ end
 o = s:option(Button, "_apply", translate("应用配置"))
 o.inputtitle = translate("应用配置")
 o.inputstyle = "apply"
+o.rmempty = false  -- v1.9.2：按钮不存 UCI，禁 remove 防误报保存失败
 o.write = function()
     -- v1.8.6：四个 Map 各持独立 cursor，需逐一提交（WAN/LAN 属 network，IPv6/DNS 属 dnssettings）
     m.uci:commit("network")        -- WAN 上网方式
@@ -7791,7 +7793,106 @@ document.addEventListener('DOMContentLoaded', function () {
 
 ```
 
-### 5.11 files/usr/lib/lua/luci/view/netmanager/overview.htm
+### 5.11 files/usr/lib/lua/luci/view/netmanager/dns_tabs.htm
+
+- **用途**：上网设置卡片式页签栏（v1.9.2）：WAN/LAN与IPv6/DNS转发/DoH/操作五页签 + 常驻应用配置 submit
+- **规模**：88 行
+- **维护要点**：CBI 四 Map 共用单 form，页签仅视觉分组（隐藏页签输入仍提交）；按 cbi-<config>-<section> 节点 id 定位；localStorage 记忆页签
+
+```html
+<!-- v1.9.2：上网设置卡片式页签栏（样式对齐 IP过滤页）。
+     CBI 四个 Map 共用同一个 form（cbi/header 包裹），页签只做视觉分组，
+     隐藏页签里的输入仍随表单提交，不影响保存/应用语义。
+     右侧常驻「应用配置」submit 复用 actions._apply 的 cbid 键，任意页签可一键应用。 -->
+<style>
+.nm-subnav { display: flex; gap: 2px; background: #f9fafb; padding: 5px; border-radius: 8px; margin: 0; border: 1px solid #e5e7eb; flex-wrap: wrap; }
+.nm-subnav button { padding: 6px 13px; border: 0; background: transparent; color: #6b7280; border-radius: 6px; font-size: 13px; font-family: inherit; cursor: pointer; transition: all 0.15s; }
+.nm-subnav button:hover { background: #eef2f7; color: #111827; }
+.nm-subnav button.active { background: #2563eb; color: #fff; }
+.nm-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.nm-dns-tabs-bar { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; margin: 10px 0 6px 0; }
+.nm-dns-tabs-bar .nm-subnav { flex: 1; }
+.nm-dns-applybtn { padding: 7px 18px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-family: inherit; cursor: pointer; }
+.nm-dns-applybtn:hover { background: #1d4ed8; }
+.nm-dns-tabs-hint { color: #6b7280; font-size: 12px; margin: 0 0 4px 2px; }
+</style>
+<div class="nm-dns-tabs-bar">
+    <div class="nm-subnav" id="nm_dns_subnav">
+        <button type="button" data-tab="wan" onclick="nmDnsTab('wan')"><span class="nm-dot" style="background:#f97316;"></span>WAN 上网</button>
+        <button type="button" data-tab="lan" onclick="nmDnsTab('lan')"><span class="nm-dot" style="background:#8b5cf6;"></span>LAN 与 IPv6</button>
+        <button type="button" data-tab="dns" onclick="nmDnsTab('dns')"><span class="nm-dot" style="background:#22c55e;"></span>DNS 转发</button>
+        <button type="button" data-tab="doh" onclick="nmDnsTab('doh')"><span class="nm-dot" style="background:#0ea5e9;"></span>加密 DNS（DoH）</button>
+        <button type="button" data-tab="ops" onclick="nmDnsTab('ops')"><span class="nm-dot" style="background:#6b7280;"></span>操作与状态</button>
+    </div>
+    <input type="submit" class="nm-dns-applybtn" name="cbid.dnssettings.actions._apply" value="应用配置" />
+</div>
+<div class="nm-dns-tabs-hint">统一管理 WAN 口上网方式、LAN 口地址与 DNS 服务器；修改 WAN/LAN 口设置会重载网络服务，期间可能短暂断网；DNS 配置应用前自动备份到 /root/backup/。</div>
+<script>
+(function () {
+    var TABS = {
+        wan: { sec: ['cbi-network-wan'], maps: [0] },
+        lan: { sec: ['cbi-network-lan', 'cbi-dnssettings-ipv6'], maps: [1, 2] },
+        dns: { sec: ['cbi-dnssettings-wan', 'cbi-dnssettings-lan', 'cbi-dnssettings-dnsmasq'], maps: [3] },
+        doh: { sec: ['cbi-dnssettings-doh'], maps: [] },
+        ops: { sec: ['cbi-dnssettings-actions'], maps: [] }
+    };
+    function secEl(id) {
+        var n = document.getElementById(id);
+        return n ? n.closest('.cbi-section') : null;
+    }
+    function nmDnsTab(name) {
+        if (!TABS[name]) name = 'wan';
+        var maps = document.querySelectorAll('.cbi-map');
+        Object.keys(TABS).forEach(function (t) {
+            var on = (t === name);
+            TABS[t].sec.forEach(function (id) {
+                var el = secEl(id);
+                if (el) el.style.display = on ? '' : 'none';
+            });
+            TABS[t].maps.forEach(function (i) {
+                var mp = maps[i];
+                if (!mp) return;
+                var d = mp.querySelector('.cbi-map-descr');
+                if (d) d.style.display = on ? '' : 'none';
+            });
+        });
+        var nav = document.getElementById('nm_dns_subnav');
+        if (nav) {
+            Array.prototype.forEach.call(nav.querySelectorAll('button'), function (b) {
+                b.className = (b.getAttribute('data-tab') === name) ? 'active' : '';
+            });
+        }
+        try { localStorage.setItem('nm_dns_tab', name); } catch (e) { }
+    }
+    window.nmDnsTab = nmDnsTab;
+    function init() {
+        var saved = '';
+        try { saved = localStorage.getItem('nm_dns_tab') || ''; } catch (e) { }
+        // 有校验错误时自动跳到第一个含错误的页签，避免错误藏在隐藏页签里
+        var err = document.querySelector('.cbi-section-error, .cbi-value-error');
+        if (err) {
+            var sec = err.closest('.cbi-section');
+            var node = sec ? sec.querySelector('.cbi-section-node') : null;
+            if (node && node.id) {
+                Object.keys(TABS).forEach(function (t) {
+                    if (TABS[t].sec.indexOf(node.id) >= 0) saved = t;
+                });
+            }
+        }
+        nmDnsTab(saved || 'wan');
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
+</script>
+
+
+```
+
+### 5.12 files/usr/lib/lua/luci/view/netmanager/overview.htm
 
 - **用途**：系统概览页：防火墙状态 / 端口统计 / 网络信息 / 快捷操作
 - **规模**：124 行
@@ -7926,7 +8027,7 @@ setInterval(loadOverview, 30000);
 
 ```
 
-### 5.12 files/usr/lib/lua/luci/view/netmanager/port_forward.htm
+### 5.13 files/usr/lib/lua/luci/view/netmanager/port_forward.htm
 
 - **用途**：端口转发管理页：IPv4/IPv6 DNAT 列表 + 「IPv6 端口放行（直连）」区 + 添加/编辑/删除/跟踪
 - **规模**：284 行
@@ -8221,7 +8322,7 @@ loadPortList();
 
 ```
 
-### 5.13 files/usr/lib/lua/luci/view/netmanager/firewall_rules.htm
+### 5.14 files/usr/lib/lua/luci/view/netmanager/firewall_rules.htm
 
 - **用途**：防火墙规则管理页：自定义规则增删改 + 常用模板一键应用 + 源IP/目的IP 列
 - **规模**：251 行
@@ -8483,7 +8584,7 @@ loadRuleList();
 
 ```
 
-### 5.14 files/usr/lib/lua/luci/view/netmanager/ssh_log.htm
+### 5.15 files/usr/lib/lua/luci/view/netmanager/ssh_log.htm
 
 - **用途**：SSH 登录日志页：成功/失败记录 + 失败 IP Top10 + 自动刷新
 - **规模**：103 行
@@ -8597,7 +8698,7 @@ loadSshLog();
 
 ```
 
-### 5.15 files/usr/lib/lua/luci/view/netmanager/access_log.htm
+### 5.16 files/usr/lib/lua/luci/view/netmanager/access_log.htm
 
 - **用途**：端口访问日志页：活跃连接 / 入站出站计数 / 拦截统计
 - **规模**：171 行
@@ -8779,7 +8880,7 @@ loadAccessLog();
 
 ```
 
-### 5.16 files/usr/lib/lua/luci/view/netmanager/ip_filter.htm
+### 5.17 files/usr/lib/lua/luci/view/netmanager/ip_filter.htm
 
 - **用途**：IP过滤页（v1.8.19 新增）：中国 IPv4 / IPv6 访问限制 + 手动黑名单 / 白名单，四个子页签切换
 - **规模**：633 行
@@ -9423,7 +9524,7 @@ loadWhitelist();
 
 ```
 
-### 5.17 files/usr/lib/lua/luci/view/netmanager/settings.htm
+### 5.18 files/usr/lib/lua/luci/view/netmanager/settings.htm
 
 - **用途**：设置页：默认转发目标 / 系统工具 / 备份恢复 / 在线更新 / 插件更新 / 运行日志 / 卸载
 - **规模**：673 行
@@ -10107,7 +10208,7 @@ listBackups();
 
 ```
 
-### 5.18 files/etc/config/netmanager
+### 5.19 files/etc/config/netmanager
 
 - **用途**：防火墙模块 UCI 配置：默认目标 IP / 日志开关 / 中国 IPv4·IPv6 过滤参数 / 更新镜像
 - **规模**：17 行
@@ -10135,7 +10236,7 @@ config netmanager 'settings'
 
 ```
 
-### 5.19 files/etc/config/dnssettings
+### 5.20 files/etc/config/dnssettings
 
 - **用途**：上网设置模块 UCI 配置：wan / lan / dnsmasq / doh / actions 五节
 - **规模**：30 行
@@ -10176,7 +10277,7 @@ config actions 'actions'
 
 ```
 
-### 5.20 files/etc/init.d/netmanager-china
+### 5.21 files/etc/init.d/netmanager-china
 
 - **用途**：开机自启脚本：重建中国 IPv4/IPv6 过滤与黑名单 nft 规则
 - **规模**：26 行
@@ -10213,7 +10314,7 @@ restart() {
 
 ```
 
-### 5.21 files/etc/hotplug.d/iface/95-netmanager-china
+### 5.22 files/etc/hotplug.d/iface/95-netmanager-china
 
 - **用途**：WAN 上线热插拔：接口 up 时重应用过滤与黑名单（自愈）
 - **规模**：30 行
@@ -10254,7 +10355,7 @@ exit 0
 
 ```
 
-### 5.22 files/etc/hotplug.d/iface/96-netmanager-v6sync
+### 5.23 files/etc/hotplug.d/iface/96-netmanager-v6sync
 
 - **用途**：WAN 上线热插拔：同步 IPv6 转发目标（前缀变化跟随）
 - **规模**：62 行
@@ -10327,7 +10428,7 @@ exit 0
 
 ```
 
-### 5.23 install.sh
+### 5.24 install.sh
 
 - **用途**：一键安装脚本：7 步安装（复制文件/权限/符号链接/init/cron），支持 SKIP_UHTTPD_RESTART
 - **规模**：148 行
@@ -10486,7 +10587,7 @@ echo "============================================"
 
 ```
 
-### 5.24 .github/workflows/build.yml
+### 5.25 .github/workflows/build.yml
 
 - **用途**：CI：push main 时从 README 提版本 → 语法门禁 → 打 tar.gz → 打 tag → 发 Release（body 取自更新日志）
 - **规模**：219 行
@@ -10716,7 +10817,7 @@ jobs:
 
 ```
 
-### 5.25 .github/workflows/publish-istore.yml
+### 5.26 .github/workflows/publish-istore.yml
 
 - **用途**：CI：Release 发布后构建 ipk/apk、上传 Release 资产、自动向 istoreos/istore-repo（pending）与 openwrt-app-meta（main）提 PR
 - **规模**：118 行
@@ -10845,7 +10946,7 @@ jobs:
 
 ```
 
-### 5.26 .github/workflows/extract_changelog.awk
+### 5.27 .github/workflows/extract_changelog.awk
 
 - **用途**：Release body 提取脚本：从 docs/CHANGELOG.md 取出指定版本段落
 - **规模**：18 行
@@ -10874,7 +10975,7 @@ found {
 
 ```
 
-### 5.27 tools/build_ipk.py
+### 5.28 tools/build_ipk.py
 
 - **用途**：打 ipk 工具：固定 mtime、目录 755/文件 644、脚本可执行位，产出 tar.gz 外壳的 _all.ipk
 - **规模**：152 行
@@ -11037,7 +11138,7 @@ if __name__ == "__main__":
 
 ```
 
-### 5.28 tools/build_apk.sh
+### 5.29 tools/build_apk.sh
 
 - **用途**：打 apk 工具：缓存 openwrt-sdk-mini，chmod 规范化后调 apk mkpkg，再用 adbdump 自检
 - **规模**：77 行
@@ -11125,7 +11226,7 @@ ls -lh "$OUTFILE"
 
 ```
 
-### 5.29 tools/publish_istore.sh
+### 5.30 tools/publish_istore.sh
 
 - **用途**：上架 PR 工具：blob→tree(base_tree 取上游 pending/main)→commit→ref→PR，幂等（同 head 有 open PR 则跳过）
 - **规模**：187 行
@@ -11323,7 +11424,7 @@ fi
 
 ```
 
-### 5.30 tools/ensure_changelog.py
+### 5.31 tools/ensure_changelog.py
 
 - **用途**：发布兜底：docs/CHANGELOG.md 缺当前版本段落时，按 git log 自动补一节（已存在则不动）
 - **规模**：146 行
@@ -11480,7 +11581,7 @@ if __name__ == "__main__":
 
 ```
 
-### 5.31 istore/app-meta/Makefile
+### 5.32 istore/app-meta/Makefile
 
 - **用途**：软件中心卡片元数据模板：META_TITLE/DESCRIPTION/AUTHOR/DEPENDS/TAGS/LUCI_ENTRY/WEBSITE + PKG_VERSION/PKG_RELEASE
 - **规模**：17 行
@@ -11508,10 +11609,10 @@ include ../../meta.mk
 
 ```
 
-### 5.32 docs/gen_source_part.py
+### 5.33 docs/gen_source_part.py
 
 - **用途**：文档生成器：写 docs/source-full.md 源码全录 + PROJECT.md 第 5 章索引与第 9 章行号表
-- **规模**：319 行
+- **规模**：322 行
 - **维护要点**：新增受控文件时在 FILES 列表补一条；第 9 章行号自动抓取，无需手改
 
 ````python
@@ -11571,6 +11672,9 @@ FILES = [
     ("files/usr/lib/lua/luci/view/netmanager/cbi_nav.htm", "html",
      "CBI 页面专用导航条：自带内联样式，由两个 CBI 模型以 Template 节点注入",
      "CBI 页不加载 common_head，样式必须内联；active 判断带 nil 防护"),
+    ("files/usr/lib/lua/luci/view/netmanager/dns_tabs.htm", "html",
+     "上网设置卡片式页签栏（v1.9.2）：WAN/LAN与IPv6/DNS转发/DoH/操作五页签 + 常驻应用配置 submit",
+     "CBI 四 Map 共用单 form，页签仅视觉分组（隐藏页签输入仍提交）；按 cbi-<config>-<section> 节点 id 定位；localStorage 记忆页签"),
     ("files/usr/lib/lua/luci/view/netmanager/overview.htm", "html",
      "系统概览页：防火墙状态 / 端口统计 / 网络信息 / 快捷操作",
      "footer 含版本号（登记处 4）"),
@@ -11838,7 +11942,7 @@ if __name__ == "__main__":
 
 ````
 
-### 5.33 tools/trim_changelog.py
+### 5.34 tools/trim_changelog.py
 
 - **用途**：更新日志裁剪：docs/CHANGELOG.md 只保留最近 3 版，超出的段落归档到 docs/CHANGELOG-archive.md
 - **规模**：105 行
@@ -11954,10 +12058,10 @@ if __name__ == "__main__":
 
 ```
 
-### 5.34 docs/CHANGELOG.md
+### 5.35 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：24 行
+- **规模**：26 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -11969,6 +12073,11 @@ if __name__ == "__main__":
 > `README.md` 只保留「最近三版要点 + 指向本文件的链接」。
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
+
+### v1.9.2 (2026-12-01)
+- **修复点「测试上游 / 应用设置 / 应用配置」必弹「某些设置未能保存：共有 3 项设置无法保存：没有可删除的相关项目」**：LuCI CBI 的 AbstractValue 默认 `rmempty=true`，提交时会对「无表单值」的选项执行 uci delete；状态灯 DummyValue 与三个按钮选项从不存 UCI，未点击的按钮+状态灯恰好 3 项每次提交都 delete 失败被记成保存错误。给这 4 个展示/按钮选项显式 `rmempty=false` 后不再触发 delete（真机 parse 模拟：4 选项 nil 提交 del 调用 0 次）。
+- **上网设置页改卡片式页签**（对齐 IP过滤页观感）：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS（DoH）/ 操作与状态 五页签，localStorage 记忆；CBI 四个 Map 本就共用一个 form，页签只做视觉分组、隐藏页签输入仍随表单提交；页签栏右侧常驻「应用配置」按钮任意页签可一键应用；有校验错误时自动跳到含错误页签。页面过长问题消除。
+- **验证**：CBI 冒烟 33 选项 0 失败；页签模板无头渲染通过、内联 JS node 语法检查通过；DoH 功能链路不受影响。
 
 ### v1.9.1 (2026-12-01)
 - **DoH 上游可自定义**：上网设置页「WAN 侧加密 DNS」节新增「DoH 上游地址」多行输入（UCI list `dnssettings.doh.upstream`），默认阿里+腾讯，可增删自定义地址；校验 https:// 前缀、禁空格/引号、去重、至少保留一条。每条地址对应一个 https-dns-proxy 实例（127.0.0.1:5053 起递增），dnsmasq 自动跟随；老版本升级自动补默认列表。
@@ -11983,13 +12092,10 @@ if __name__ == "__main__":
 - **与现有 DNS 链路互不覆盖**：`dnssettings-apply.sh` 加守卫，DoH 生效时跳过明文转发写入；回退态/关闭时照常。卸载自动还原明文并清看门狗 cron。
 - **CLI**：`netmanager doh_status | doh_enable | doh_disable | doh_apply | doh_test | doh_watch`；页面带状态灯与「测试 DoH 上游」按钮。真机验证：开启/回退/恢复/守卫/关闭全链路通过。
 
-### v1.8.27 (2026-12-01)
-- **修复插件在线更新必失败（下载的文件不是有效的 tar.gz 包）**：`update_check` 原来固定取 Release 的 `assets[0]`，v1.8.24 起 iStore 发布流水线往 Release 追加了 apk/ipk 资产且 apk 排在第一个，于是下载回来的是 `.apk`，过不了 `update_apply` 的 tar.gz 校验。改为按资产名精确挑选 `luci-app-netmanager-install_vX.Y.Z.tar.gz`（jsonfilter 过滤表达式，真机验证），旧版 jsonfilter 不支持时走命名规则兜底 URL（同样指向 tar.gz）；sha256 校验地址随之回到 `.tar.gz.sha256`。
-
 
 ```
 
-### 5.35 docs/istore-publish.md
+### 5.36 docs/istore-publish.md
 
 - **用途**：iStore 上架与自动发版说明：一次性 Secret 配置、日常发版流程、本地出包、常见问题
 - **规模**：51 行
@@ -12051,7 +12157,7 @@ VERSION=1.8.14 RELEASE=1 OUT=dist bash tools/build_apk.sh
 
 ````
 
-### 5.36 .gitattributes
+### 5.37 .gitattributes
 
 - **用途**：git 属性：强制文本文件 LF（路由器 BusyBox ash 不能吃 CRLF）
 - **规模**：15 行
@@ -12077,7 +12183,7 @@ VERSION=1.8.14 RELEASE=1 OUT=dist bash tools/build_apk.sh
 
 ```
 
-### 5.37 .gitignore
+### 5.38 .gitignore
 
 - **用途**：忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来
 - **规模**：7 行
@@ -12095,16 +12201,16 @@ dist/
 
 ```
 
-### 5.38 README.md
+### 5.39 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：446 行
+- **规模**：447 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.1
+> 版本：v1.9.2
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -12153,7 +12259,7 @@ dist/
 
 ### 上网设置（原 luci-app-dnssettings，CBI 标准表单）
 
-8. **上网设置**：
+8. **上网设置**（v1.9.2 起卡片式页签：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态，记忆选择，页签栏常驻应用按钮）：
    - WAN 口上网方式：PPPoE 拨号 / DHCP 自动获取 / 静态 IP
    - LAN 口地址：LAN 口 IP 地址与子网掩码
    - IPv6 获取与分发：WAN 前缀请求长度（PD）+ LAN 分发模式（状态化 / SLAAC / 中继 / 关闭）
@@ -12531,7 +12637,12 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.1（2026-12-01）**
+**最近一版：v1.9.2（2026-12-01）**
+
+- **修复提交误报「3 项设置无法保存：没有可删除的相关项目」**：CBI 默认 rmempty=true 会对不存 UCI 的状态灯/按钮选项执行 delete 失败；4 个展示/按钮选项改 rmempty=false
+- **上网设置页改卡片式页签**：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态五页签（记忆选择），页签栏常驻「应用配置」；单 form 语义不变，页面不再一屏拉到底
+
+**v1.9.1（2026-12-01）**
 
 - **DoH 上游可自定义**：上网设置页新增「DoH 上游地址」多行输入（默认阿里+腾讯，可增删，校验 https:// 前缀/去重/至少一条），每条地址一个本地加密代理实例；探测改 RFC8484 wireformat 通用直连（JSON 兜底），任意标准 DoH 地址均可测试与看门狗判定
 - **按钮语义修正**：「测试上游」一键测全部已保存上游+路由器解析；原蓝色测试按钮改为「应用设置」，点击即保存并应用本节设置；页面文案与全部文档同步更新
@@ -12539,10 +12650,6 @@ IPv4（每行一个 CIDR）：
 **v1.9.0（2026-12-01）**
 
 - **新增「WAN 侧加密 DNS（DoH）」可选能力**：上网设置页开关，开启才按需装依赖；阿里+腾讯 DoH 双上游，双栈解析全加密；全挂自动回退明文、恢复自动切回（严格模式可选）；53 劫持可选默认关（页面明示风险）；CLI `netmanager doh_*`；真机全链路验证通过
-
-**v1.8.27（2026-12-01）**
-
-- **修复插件在线更新必失败**：`update_check` 原取 Release 第一个资产，iStore 流水线上线后第一个是 `.apk`，下载后过不了 tar.gz 校验；现按资产名精确挑选安装包 tar.gz，sha256 校验地址同步修正
 
 
 ## 许可证

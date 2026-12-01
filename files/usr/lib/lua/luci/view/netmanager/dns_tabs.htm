@@ -1,0 +1,88 @@
+<!-- v1.9.2：上网设置卡片式页签栏（样式对齐 IP过滤页）。
+     CBI 四个 Map 共用同一个 form（cbi/header 包裹），页签只做视觉分组，
+     隐藏页签里的输入仍随表单提交，不影响保存/应用语义。
+     右侧常驻「应用配置」submit 复用 actions._apply 的 cbid 键，任意页签可一键应用。 -->
+<style>
+.nm-subnav { display: flex; gap: 2px; background: #f9fafb; padding: 5px; border-radius: 8px; margin: 0; border: 1px solid #e5e7eb; flex-wrap: wrap; }
+.nm-subnav button { padding: 6px 13px; border: 0; background: transparent; color: #6b7280; border-radius: 6px; font-size: 13px; font-family: inherit; cursor: pointer; transition: all 0.15s; }
+.nm-subnav button:hover { background: #eef2f7; color: #111827; }
+.nm-subnav button.active { background: #2563eb; color: #fff; }
+.nm-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.nm-dns-tabs-bar { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; margin: 10px 0 6px 0; }
+.nm-dns-tabs-bar .nm-subnav { flex: 1; }
+.nm-dns-applybtn { padding: 7px 18px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font-size: 13px; font-family: inherit; cursor: pointer; }
+.nm-dns-applybtn:hover { background: #1d4ed8; }
+.nm-dns-tabs-hint { color: #6b7280; font-size: 12px; margin: 0 0 4px 2px; }
+</style>
+<div class="nm-dns-tabs-bar">
+    <div class="nm-subnav" id="nm_dns_subnav">
+        <button type="button" data-tab="wan" onclick="nmDnsTab('wan')"><span class="nm-dot" style="background:#f97316;"></span>WAN 上网</button>
+        <button type="button" data-tab="lan" onclick="nmDnsTab('lan')"><span class="nm-dot" style="background:#8b5cf6;"></span>LAN 与 IPv6</button>
+        <button type="button" data-tab="dns" onclick="nmDnsTab('dns')"><span class="nm-dot" style="background:#22c55e;"></span>DNS 转发</button>
+        <button type="button" data-tab="doh" onclick="nmDnsTab('doh')"><span class="nm-dot" style="background:#0ea5e9;"></span>加密 DNS（DoH）</button>
+        <button type="button" data-tab="ops" onclick="nmDnsTab('ops')"><span class="nm-dot" style="background:#6b7280;"></span>操作与状态</button>
+    </div>
+    <input type="submit" class="nm-dns-applybtn" name="cbid.dnssettings.actions._apply" value="应用配置" />
+</div>
+<div class="nm-dns-tabs-hint">统一管理 WAN 口上网方式、LAN 口地址与 DNS 服务器；修改 WAN/LAN 口设置会重载网络服务，期间可能短暂断网；DNS 配置应用前自动备份到 /root/backup/。</div>
+<script>
+(function () {
+    var TABS = {
+        wan: { sec: ['cbi-network-wan'], maps: [0] },
+        lan: { sec: ['cbi-network-lan', 'cbi-dnssettings-ipv6'], maps: [1, 2] },
+        dns: { sec: ['cbi-dnssettings-wan', 'cbi-dnssettings-lan', 'cbi-dnssettings-dnsmasq'], maps: [3] },
+        doh: { sec: ['cbi-dnssettings-doh'], maps: [] },
+        ops: { sec: ['cbi-dnssettings-actions'], maps: [] }
+    };
+    function secEl(id) {
+        var n = document.getElementById(id);
+        return n ? n.closest('.cbi-section') : null;
+    }
+    function nmDnsTab(name) {
+        if (!TABS[name]) name = 'wan';
+        var maps = document.querySelectorAll('.cbi-map');
+        Object.keys(TABS).forEach(function (t) {
+            var on = (t === name);
+            TABS[t].sec.forEach(function (id) {
+                var el = secEl(id);
+                if (el) el.style.display = on ? '' : 'none';
+            });
+            TABS[t].maps.forEach(function (i) {
+                var mp = maps[i];
+                if (!mp) return;
+                var d = mp.querySelector('.cbi-map-descr');
+                if (d) d.style.display = on ? '' : 'none';
+            });
+        });
+        var nav = document.getElementById('nm_dns_subnav');
+        if (nav) {
+            Array.prototype.forEach.call(nav.querySelectorAll('button'), function (b) {
+                b.className = (b.getAttribute('data-tab') === name) ? 'active' : '';
+            });
+        }
+        try { localStorage.setItem('nm_dns_tab', name); } catch (e) { }
+    }
+    window.nmDnsTab = nmDnsTab;
+    function init() {
+        var saved = '';
+        try { saved = localStorage.getItem('nm_dns_tab') || ''; } catch (e) { }
+        // 有校验错误时自动跳到第一个含错误的页签，避免错误藏在隐藏页签里
+        var err = document.querySelector('.cbi-section-error, .cbi-value-error');
+        if (err) {
+            var sec = err.closest('.cbi-section');
+            var node = sec ? sec.querySelector('.cbi-section-node') : null;
+            if (node && node.id) {
+                Object.keys(TABS).forEach(function (t) {
+                    if (TABS[t].sec.indexOf(node.id) >= 0) saved = t;
+                });
+            }
+        }
+        nmDnsTab(saved || 'wan');
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
+</script>
