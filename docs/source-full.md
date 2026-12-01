@@ -8,7 +8,7 @@
 ### 5.1 files/usr/sbin/netmanager
 
 - **用途**：后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载）
-- **规模**：4667 行
+- **规模**：4671 行
 - **维护要点**：单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1
 
 ```bash
@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.8.26"
+PLUGIN_VERSION="1.8.27"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -2576,8 +2576,12 @@ cmd_update_check() {
         api_json=$(update_http_get "$api_url")
         if [ -n "$api_json" ] && echo "$api_json" | grep -q '"tag_name"'; then
             latest_tag=$(echo "$api_json" | jsonfilter -e '@.tag_name' 2>/dev/null)
-            asset_url=$(echo "$api_json" | jsonfilter -e '@.assets[0].browser_download_url' 2>/dev/null)
-            asset_size=$(echo "$api_json" | jsonfilter -e '@.assets[0].size' 2>/dev/null)
+            # 【v1.8.27】在线更新只认 tar.gz 安装包：按资产名精确挑选，不能再拿 assets[0]。
+            # v1.8.24 起 Release 里还有 iStore 的 apk/ipk，assets[0] 是 .apk，
+            # 下载后过不了 update_apply 的 tar 校验，在线更新必失败。
+            # 旧版 jsonfilter 不支持过滤表达式时取值为空，走下方按命名规则构造的兜底 URL（同样是 tar.gz）。
+            asset_url=$(echo "$api_json" | jsonfilter -e "@.assets[@.name=\"luci-app-netmanager-install_${latest_tag}.tar.gz\"].browser_download_url" 2>/dev/null)
+            asset_size=$(echo "$api_json" | jsonfilter -e "@.assets[@.name=\"luci-app-netmanager-install_${latest_tag}.tar.gz\"].size" 2>/dev/null)
             api_ok=1
         fi
     fi
@@ -11547,7 +11551,7 @@ if __name__ == "__main__":
 ### 5.34 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：20 行
+- **规模**：19 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -11560,6 +11564,9 @@ if __name__ == "__main__":
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.8.27 (2026-12-01)
+- **修复插件在线更新必失败（下载的文件不是有效的 tar.gz 包）**：`update_check` 原来固定取 Release 的 `assets[0]`，v1.8.24 起 iStore 发布流水线往 Release 追加了 apk/ipk 资产且 apk 排在第一个，于是下载回来的是 `.apk`，过不了 `update_apply` 的 tar.gz 校验。改为按资产名精确挑选 `luci-app-netmanager-install_vX.Y.Z.tar.gz`（jsonfilter 过滤表达式，真机验证），旧版 jsonfilter 不支持时走命名规则兜底 URL（同样指向 tar.gz）；sha256 校验地址随之回到 `.tar.gz.sha256`。
+
 ### v1.8.26 (2026-12-01)
 - **修复「IP过滤」页所有操作都弹「添加失败 / 删除失败: Cannot set properties of null (setting 'innerHTML')」**：v1.8.19 把黑名单 / 白名单 / 中国IP限制从设置页搬进新页面 `ip_filter.htm` 时，漏了带回显容器 `<div id="action_result">`，而页面里 17 处操作成功后都往它写结果——于是后端其实已经执行成功（真机核对：点 × 删除后条目已从 `blacklist_v4.list` 和 nft 集合里消失），前端却在渲染回显时抛错，被 `.catch` 当成失败弹窗，列表也停在旧状态不刷新。修复：页面底部补上该容器（4 个页签共用），17 处改成容错的 `showResult()`，容器缺失也不会把一次成功的操作报成失败。
 
@@ -11567,10 +11574,6 @@ if __name__ == "__main__":
 - **Release 页只放本次更新说明**：`build.yml` 的 Release body 精简成「版本号 + 当前版本更新日志」，去掉功能清单、安装方法、命令行用法等长文，同时关掉 GitHub 自动生成的 `generate_release_notes`（不再混入 Contributors 列表）。以后 Releases 页面逐版清清爽爽，长文档统一回 README 看。
 - **更新日志固定保留最近 3 版**：新增 `tools/trim_changelog.py`，`docs/CHANGELOG.md` 超过 3 版的历史段落自动挪到 `docs/CHANGELOG-archive.md`（按版本倒序、按标题去重、可重复执行，不会丢历史）。
 - **全流程自动化**：CI 补完日志后会自动裁剪、有变化就提交（`[skip ci]`）；`tools/bump_version.py` 升版时也会顺手裁剪，发版只需「bump + 写一段日志 + push」。
-
-### v1.8.24 (2026-11-30)
-- **修复 25.12 上打开「静态IP分配」/「上网设置」报 `module 'uci' not found`（issue #4）**：25.12 起 LuCI 默认镜像不带 Lua 运行时，装了 `luci-compat` 后 controller 能注册，但 CBI 模型里 `require "uci"` 依赖的是 Lua 的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它——于是打开任何 CBI 页都会在 `ucodebridge.lua` 抛 `module 'uci' not found`。修复方式是把 `libuci-lua` 写进包依赖：`.apk`（`tools/build_apk.sh`）与 `.ipk`（`tools/build_ipk.py`）的 Depends 都补上，`apk`/`opkg` 安装时自动从源里拉。用 `.tar.gz` 脚本手装的，需先手动 `apk add libuci-lua`。
-- **README 补「运行依赖」说明**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「脚本手装需自备」。
 
 
 ```
@@ -11684,13 +11687,13 @@ dist/
 ### 5.38 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：438 行
+- **规模**：437 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.8.26
+> 版本：v1.8.27
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -12107,7 +12110,11 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.8.26（2026-12-01）**
+**最近一版：v1.8.27（2026-12-01）**
+
+- **修复插件在线更新必失败**：`update_check` 原取 Release 第一个资产，iStore 流水线上线后第一个是 `.apk`，下载后过不了 tar.gz 校验；现按资产名精确挑选安装包 tar.gz，sha256 校验地址同步修正
+
+**v1.8.26（2026-12-01）**
 
 - **修复「IP过滤」页加黑 / 删黑 / 白名单 / 中国IP限制开关全弹「xx失败: Cannot set properties of null (setting 'innerHTML')」**：v1.8.19 搬页面时漏了回显容器 `#action_result`，后端其实已成功、前端渲染时报错被当成失败。已补回容器并把 17 处回显改成容错写法
 
@@ -12116,11 +12123,6 @@ IPv4（每行一个 CIDR）：
 - **Release 页只放更新说明**：`build.yml` 的 body 精简成「版本号 + 当前版本日志」，去掉功能清单/安装方法/命令行用法，并关闭 GitHub 自动生成的 release notes（不再混入 Contributors 列表）
 - **更新日志固定 3 版**：新增 `tools/trim_changelog.py`，超过 3 版的历史段落自动挪到 `docs/CHANGELOG-archive.md`（按版本倒序、按标题去重、可重复执行，不丢历史）
 - **自动化闭环**：CI 补完更新日志后自动裁剪、有变化就提交（`[skip ci]`）；`tools/bump_version.py` 升版时也会顺手裁剪，发版只需「bump + 写一段日志 + push」
-
-**v1.8.24（2026-11-30）**
-
-- **修复 25.12 上「静态IP分配」「上网设置」报 `module 'uci' not found`（issue #4）**：CBI 页面里 `require "uci"` 依赖的是 `libuci-lua` 提供的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它；apk / ipk 依赖清单已补上该包，安装时自动补齐，脚本手装的需先 `apk add libuci-lua`
-- **README 补「运行依赖」段**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「tar.gz 脚本手装需自备」
 
 
 ## 许可证

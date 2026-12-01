@@ -12,7 +12,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.8.26"
+PLUGIN_VERSION="1.8.27"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -2562,8 +2562,12 @@ cmd_update_check() {
         api_json=$(update_http_get "$api_url")
         if [ -n "$api_json" ] && echo "$api_json" | grep -q '"tag_name"'; then
             latest_tag=$(echo "$api_json" | jsonfilter -e '@.tag_name' 2>/dev/null)
-            asset_url=$(echo "$api_json" | jsonfilter -e '@.assets[0].browser_download_url' 2>/dev/null)
-            asset_size=$(echo "$api_json" | jsonfilter -e '@.assets[0].size' 2>/dev/null)
+            # 【v1.8.27】在线更新只认 tar.gz 安装包：按资产名精确挑选，不能再拿 assets[0]。
+            # v1.8.24 起 Release 里还有 iStore 的 apk/ipk，assets[0] 是 .apk，
+            # 下载后过不了 update_apply 的 tar 校验，在线更新必失败。
+            # 旧版 jsonfilter 不支持过滤表达式时取值为空，走下方按命名规则构造的兜底 URL（同样是 tar.gz）。
+            asset_url=$(echo "$api_json" | jsonfilter -e "@.assets[@.name=\"luci-app-netmanager-install_${latest_tag}.tar.gz\"].browser_download_url" 2>/dev/null)
+            asset_size=$(echo "$api_json" | jsonfilter -e "@.assets[@.name=\"luci-app-netmanager-install_${latest_tag}.tar.gz\"].size" 2>/dev/null)
             api_ok=1
         fi
     fi

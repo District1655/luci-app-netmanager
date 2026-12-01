@@ -1,6 +1,6 @@
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.8.26
+> 版本：v1.8.27
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -417,7 +417,11 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.8.26（2026-12-01）**
+**最近一版：v1.8.27（2026-12-01）**
+
+- **修复插件在线更新必失败**：`update_check` 原取 Release 第一个资产，iStore 流水线上线后第一个是 `.apk`，下载后过不了 tar.gz 校验；现按资产名精确挑选安装包 tar.gz，sha256 校验地址同步修正
+
+**v1.8.26（2026-12-01）**
 
 - **修复「IP过滤」页加黑 / 删黑 / 白名单 / 中国IP限制开关全弹「xx失败: Cannot set properties of null (setting 'innerHTML')」**：v1.8.19 搬页面时漏了回显容器 `#action_result`，后端其实已成功、前端渲染时报错被当成失败。已补回容器并把 17 处回显改成容错写法
 
@@ -426,11 +430,6 @@ IPv4（每行一个 CIDR）：
 - **Release 页只放更新说明**：`build.yml` 的 body 精简成「版本号 + 当前版本日志」，去掉功能清单/安装方法/命令行用法，并关闭 GitHub 自动生成的 release notes（不再混入 Contributors 列表）
 - **更新日志固定 3 版**：新增 `tools/trim_changelog.py`，超过 3 版的历史段落自动挪到 `docs/CHANGELOG-archive.md`（按版本倒序、按标题去重、可重复执行，不丢历史）
 - **自动化闭环**：CI 补完更新日志后自动裁剪、有变化就提交（`[skip ci]`）；`tools/bump_version.py` 升版时也会顺手裁剪，发版只需「bump + 写一段日志 + push」
-
-**v1.8.24（2026-11-30）**
-
-- **修复 25.12 上「静态IP分配」「上网设置」报 `module 'uci' not found`（issue #4）**：CBI 页面里 `require "uci"` 依赖的是 `libuci-lua` 提供的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它；apk / ipk 依赖清单已补上该包，安装时自动补齐，脚本手装的需先 `apk add libuci-lua`
-- **README 补「运行依赖」段**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「tar.gz 脚本手装需自备」
 
 
 ## 许可证
