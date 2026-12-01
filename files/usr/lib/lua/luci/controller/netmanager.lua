@@ -300,7 +300,11 @@ function api_handler()
         cmd = "/usr/sbin/netmanager backup_list"
     elseif action == "backup_restore" then
         local filename = luci.http.formvalue("filename") or ""
-        cmd = string.format("/usr/sbin/netmanager backup_restore %s", shell_escape(filename))
+        -- v1.9.5：force=1 表示用户已确认"该备份会覆盖现有配置"（丢锚点/丢 settings 节）
+        local force = luci.http.formvalue("force") or ""
+        if force ~= "1" then force = "0" end
+        cmd = string.format("/usr/sbin/netmanager backup_restore %s %s",
+            shell_escape(filename), shell_escape(force))
     elseif action == "backup_delete" then
         local filename = luci.http.formvalue("filename") or ""
         cmd = string.format("/usr/sbin/netmanager backup_delete %s", shell_escape(filename))

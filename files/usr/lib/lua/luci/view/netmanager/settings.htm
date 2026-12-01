@@ -488,7 +488,12 @@ function listBackups() {
             html = `<table class="netmanager-table"><thead><tr><th>备份文件名</th><th style="width:140px;">创建时间</th><th style="width:70px;">类型</th><th style="width:80px;">配置/列表</th><th style="width:80px;">大小</th><th style="width:160px;">操作</th></tr></thead><tbody>`;
             window.BACKUP_ROWS = [];
             backups.forEach(b => {
-                const rowId = window.BACKUP_ROWS.push(b.name) - 1;
+                // 【v1.9.5】存整行信息，恢复前可展示「快照里到底有什么」
+                const rowId = window.BACKUP_ROWS.push({
+                    name: b.name, type: b.type,
+                    cfgCount: b.cfgCount, stateCount: b.stateCount,
+                    time: b.time, size: b.size
+                }) - 1;
                 const typeBadge = b.type === 'full'
                     ? '<span class="badge badge-green">全配置</span>'
                     : (b.type === 'imported'
@@ -562,25 +567,60 @@ function formatSize(bytes) {
     return (bytes / 1048576).toFixed(1) + ' MB';
 }
 
+// 从 BACKUP_ROWS 取下标对应的备份信息（兼容旧数组格式）
+function backupRow(rowId) {
+    const r = (window.BACKUP_ROWS && window.BACKUP_ROWS[rowId]) || null;
+    if (!r) return null;
+    if (typeof r === 'string') return { name: r, type: '', cfgCount: '', stateCount: '' };
+    return r;
+}
+
+// 【v1.9.5】恢复前先展示快照内容摘要；后端返回 [NEED_CONFIRM] 时二次确认并强制恢复
 function restoreBackup(rowId) {
     // 【安全 v1.4.7】onclick 传数组下标，从 window.BACKUP_ROWS 取文件名（避免自由文本入 onclick）
-    const filename = (window.BACKUP_ROWS && window.BACKUP_ROWS[rowId]) || '';
-    if (!filename) return;
-    if (!confirm(`确定要从备份 ${filename} 恢复配置吗？\n\n⚠️ 恢复前会自动备份当前配置！`)) return;
+    const b = backupRow(rowId);
+    if (!b || !b.name) return;
+    let msg = '确定要从备份恢复配置吗？\n\n备份：' + b.name + '\n';
+    if (b.time) msg += '时间：' + b.time + '\n';
+    if (b.type) msg += '类型：' + (b.type === 'full' ? '全配置' : (b.type === 'imported' ? '导入' : '旧版')) + '\n';
+    if (b.cfgCount !== '' && b.cfgCount !== undefined) msg += '快照内容：' + b.cfgCount + ' 个配置文件 / ' + b.stateCount + ' 个列表文件\n';
+    if (b.type === 'full' && String(b.cfgCount) === '0') {
+        msg += '\n⚠️ 该备份里没有配置文件，恢复等于清空插件设置，请确认这是你要的快照！\n';
+    }
+    msg += '\n恢复前会自动备份当前配置，可用它回滚。';
+    if (!confirm(msg)) return;
+    sendRestore(b, 0);
+}
+
+function sendRestore(b, force) {
     nmFetch({
         method:'POST',
         headers:{'Content-Type':'application/x-www-form-urlencoded'},
-        body:'action=backup_restore&filename=' + encodeURIComponent(filename)
+        body:'action=backup_restore&filename=' + encodeURIComponent(b.name) + (force ? '&force=1' : '')
     })
     .then(r => r.text()).then(data => {
+        if (data && data.indexOf('[NEED_CONFIRM]') >= 0) {
+            // 后端判定该快照会覆盖现有配置（丢锚点/丢 settings 节），这里做二次确认
+            let reason = '';
+            data.split('\n').forEach(line => {
+                const s = line.trim();
+                if (s.indexOf('[NEED_CONFIRM]') === 0) reason = s.replace('[NEED_CONFIRM]', '').replace(/^该备份会覆盖现有配置：/, '').trim();
+            });
+            if (!reason) reason = '该备份会使现有部分配置/跟踪锚点丢失';
+            const ok = confirm('⚠️ 该备份会覆盖现有配置：\n\n' + reason + '\n\n仍要用这个快照覆盖吗？（会先自动备份当前配置）');
+            if (ok) { sendRestore(b, 1); return; }
+            document.getElementById('action_result').innerHTML = '<pre class="result-pre">已取消恢复（未改动任何配置）</pre>';
+            return;
+        }
         document.getElementById('action_result').innerHTML = '<pre class="result-pre">' + escapeHtml(data) + '</pre>';
         setTimeout(listBackups, 1500);
     });
 }
 
 function deleteBackup(rowId) {
-    const filename = (window.BACKUP_ROWS && window.BACKUP_ROWS[rowId]) || '';
-    if (!filename) return;
+    const b = backupRow(rowId);
+    if (!b || !b.name) return;
+    const filename = b.name;
     if (!confirm(`确定要删除备份 ${filename} 吗？此操作不可恢复！`)) return;
     nmFetch({
         method:'POST',

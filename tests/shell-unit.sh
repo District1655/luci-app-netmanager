@@ -1,0 +1,110 @@
+#!/bin/sh
+# shell-unit.sh —— 后端校验 helper 的单元回归（只读，不改任何 UCI 配置）
+#
+# 用法（在已安装本插件的设备上）：
+#   sh tests/shell-unit.sh                  # 测设备上已安装的 /usr/sbin/netmanager
+#   sh tests/shell-unit.sh /tmp/netmanager  # 测指定文件（如待发布的脚本）
+#
+# 覆盖：端口规格/端口列表/转发目标/防火墙字段/CIDR 纯化(IPv4+IPv6)/LAN 网段判断/安全临时文件
+# 退出码：0 = 全部通过，1 = 有失败
+
+NM_BIN="${1:-/usr/sbin/netmanager}"
+if [ ! -f "$NM_BIN" ]; then
+    echo "SKIP 找不到 $NM_BIN"
+    exit 1
+fi
+
+# 以 help 作为唯一参数 source，避免触发任何真实动作（只会打印 usage）
+set -- help
+. "$NM_BIN" >/dev/null 2>&1
+
+fails=0
+total=0
+ok()   { total=$((total+1)); echo "PASS $1"; }
+ng()   { total=$((total+1)); fails=$((fails+1)); echo "FAIL $1"; }
+# expect <期望 0=接受/1=拒绝> <说明> <命令...>
+expect() {
+    local want="$1" label="$2"; shift 2
+    if [ "$want" = "0" ]; then
+        "$@" >/dev/null 2>&1 && ok "$label" || ng "$label"
+    else
+        "$@" >/dev/null 2>&1 && ng "$label" || ok "$label"
+    fi
+}
+
+echo "== nm_valid_port_spec =="
+expect 0 "单端口 80"            nm_valid_port_spec 80
+expect 0 "端口段 51115-51117"   nm_valid_port_spec 51115-51117
+expect 0 "边界 65535"           nm_valid_port_spec 65535
+expect 1 "拒绝 0"               nm_valid_port_spec 0
+expect 1 "拒绝 65536"           nm_valid_port_spec 65536
+expect 1 "拒绝倒序段"           nm_valid_port_spec 51117-51115
+expect 1 "拒绝多重横线"         nm_valid_port_spec '*-*-*'
+expect 1 "拒绝空格串"           nm_valid_port_spec '80 81'
+
+echo "== nm_valid_port_list =="
+expect 0 "空值=不限"            nm_valid_port_list ''
+expect 0 "通配 *"               nm_valid_port_list '*'
+expect 0 "逗号分隔"             nm_valid_port_list '80,443'
+expect 0 "空格分隔"             nm_valid_port_list '80 443'
+expect 1 "拒绝命令注入"         nm_valid_port_list '80;rm'
+expect 1 "拒绝字母"             nm_valid_port_list 'a-b'
+
+echo "== nm_valid_target =="
+expect 0 "IPv4 目标"            nm_valid_target 192.168.31.3
+expect 0 "IPv6 目标"            nm_valid_target 2001:db8::1
+expect 0 "MAC 目标"             nm_valid_target bc:24:11:da:22:a6
+expect 1 "拒绝通配 *"           nm_valid_target '*'
+expect 1 "拒绝路径"             nm_valid_target 'a/b'
+expect 0 "主机名锚点"           nm_valid_target 'host-1'
+
+echo "== rule_field_check =="
+expect 0 "ACCEPT/tcp/80/any"    rule_field_check ACCEPT tcp 80 any wan lan
+expect 0 "NOTRACK/udp/53"       rule_field_check NOTRACK udp 53 any wan lan
+expect 1 "拒绝动作拼写错误"     rule_field_check ACCEP tcp 80 any wan lan
+expect 1 "拒绝小写动作"         rule_field_check accept tcp 80 any wan lan
+expect 1 "拒绝非法协议"         rule_field_check ACCEPT ftp 80 any wan lan
+expect 1 "拒绝非法 IP 版本"     rule_field_check ACCEPT tcp 80 ipv5 wan lan
+expect 1 "拒绝非法区域名"       rule_field_check ACCEPT tcp 80 any 'wan;x' lan
+
+echo "== nm_filter_cidr_v4 =="
+printf '1.1.1.0/24\r\n999.1.1.1/24\n1.2.3.4/33\n01.2.3.0/24\n10.0.0.0/8\n' > /tmp/nm-test-v4.txt
+nm_filter_cidr_v4 /tmp/nm-test-v4.txt /tmp/nm-test-v4.out 2>/dev/null
+n=$(grep -c . /tmp/nm-test-v4.out 2>/dev/null)
+[ "${n:-0}" = "2" ] && ok "只保留 2 条合法 IPv4 CIDR（过滤超范围/前导零）" || ng "IPv4 CIDR 过滤结果=$n（应为 2）"
+grep -q '^10\.0\.0\.0/8$' /tmp/nm-test-v4.out 2>/dev/null && ok "保留 10.0.0.0/8" || ng "丢失 10.0.0.0/8"
+grep -q '999' /tmp/nm-test-v4.out 2>/dev/null && ng "坏值 999.1.1.1/24 未被过滤" || ok "坏值未混入"
+rm -f /tmp/nm-test-v4.txt /tmp/nm-test-v4.out
+
+echo "== nm_filter_cidr_v6 =="
+printf '2001:db8::/32\n2001:db8:zz::/32\n2001:db8::1:2:3:4:5:6:7:8/64\n::1/128\n::1/200\n' > /tmp/nm-test-v6.txt
+nm_filter_cidr_v6 /tmp/nm-test-v6.txt /tmp/nm-test-v6.out 2>/dev/null
+n=$(grep -c . /tmp/nm-test-v6.out 2>/dev/null)
+[ "${n:-0}" = "2" ] && ok "只保留 2 条合法 IPv6 CIDR（过滤非法组/超长前缀）" || ng "IPv6 CIDR 过滤结果=$n（应为 2）"
+grep -q '^::1/128$' /tmp/nm-test-v6.out 2>/dev/null && ok "保留 ::1/128" || ng "丢失 ::1/128"
+rm -f /tmp/nm-test-v6.txt /tmp/nm-test-v6.out
+
+echo "== nm_ip_in_cidr / nm_lan_cidr =="
+expect 0 "/24 内地址"           nm_ip_in_cidr 192.168.31.50 192.168.31.0/24
+expect 1 "/24 外地址"           nm_ip_in_cidr 192.168.32.50 192.168.31.0/24
+expect 0 "/16 内地址"           nm_ip_in_cidr 10.8.9.7 10.8.0.0/16
+expect 0 "/25 内地址"           nm_ip_in_cidr 192.168.31.100 192.168.31.0/25
+expect 1 "/25 外地址"           nm_ip_in_cidr 192.168.31.200 192.168.31.0/25
+lan=$(nm_lan_cidr 2>/dev/null)
+case "$lan" in
+    */*) ok "LAN 网段可计算: $lan" ;;
+    *)   ng "LAN 网段计算失败" ;;
+esac
+
+echo "== nm_mktemp =="
+t=$(nm_mktemp)
+if [ -n "$t" ] && [ -f "$t" ]; then
+    ok "临时文件名不可预测: $t"
+    rm -f "$t"
+else
+    ng "mktemp 失败"
+fi
+
+echo "TOTAL=$total FAILS=$fails"
+[ "$fails" -eq 0 ] && echo "RESULT=ALL_PASS" || echo "RESULT=HAS_FAIL"
+[ "$fails" -eq 0 ] || exit 1

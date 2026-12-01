@@ -12,7 +12,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.4"
+PLUGIN_VERSION="1.9.5"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -54,6 +54,185 @@ write_log() {
 info() { echo "[INFO] $*"; write_log "INFO" "$*"; }
 warn() { echo "[WARN] $*"; write_log "WARN" "$*"; }
 error() { echo "[ERROR] $*"; write_log "ERROR" "$*"; }
+
+# 【v1.9.5】审计日志：破坏性操作强制留痕，不受 log_enable 开关控制
+# 背景：备份恢复/删除/清理、卸载等操作在调试日志关闭时零留痕，事后无法追溯。
+# 位置放在 /root（overlay 持久化，且不在插件配置目录内，恢复/卸载不会连带清掉）。
+AUDIT_DIR="/root/netmanager-audit"
+AUDIT_FILE="$AUDIT_DIR/audit.log"
+audit_log() {
+    local action="$1"; shift
+    local ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date '+%s')
+    mkdir -p "$AUDIT_DIR" 2>/dev/null
+    # 滚动：超过 256KB 只保留最近 200 行，避免无限增长
+    if [ -f "$AUDIT_FILE" ]; then
+        local sz=$(wc -c < "$AUDIT_FILE" 2>/dev/null || echo 0)
+        if [ "${sz:-0}" -gt 262144 ] 2>/dev/null; then
+            tail -n 200 "$AUDIT_FILE" > "$AUDIT_FILE.tmp" 2>/dev/null && mv "$AUDIT_FILE.tmp" "$AUDIT_FILE" 2>/dev/null
+        fi
+    fi
+    echo "[$ts] ${action} | $*" >> "$AUDIT_FILE" 2>/dev/null
+    write_log "INFO" "AUDIT ${action}: $*"
+    return 0
+}
+
+# ========== v1.9.5：通用输入校验（后端为权威校验层）==========
+# 端口规格：单端口或 N-M 范围，1~65535，范围端点需递增
+# 合法: 8080 / 1000-2000；非法: abc / 0 / 70000 / 2000-1000 / 1-2-3
+nm_valid_port_spec() {
+    local spec="$1" a="" b=""
+    [ -z "$spec" ] && return 1
+    case "$spec" in
+        *[!0-9-]*) return 1 ;;
+        -*|*-) return 1 ;;
+        *-*-*) return 1 ;;
+        *-*) a="${spec%%-*}"; b="${spec#*-}" ;;
+        *) a="$spec"; b="$spec" ;;
+    esac
+    { [ "${#a}" -le 5 ] && [ "${#b}" -le 5 ]; } || return 1
+    [ "$a" -ge 1 ] 2>/dev/null && [ "$a" -le 65535 ] 2>/dev/null || return 1
+    [ "$b" -ge 1 ] 2>/dev/null && [ "$b" -le 65535 ] 2>/dev/null || return 1
+    [ "$a" -le "$b" ] 2>/dev/null || return 1
+    return 0
+}
+
+# 端口列表：空 / "*" / 空格或逗号分隔的多个端口规格（每项按 nm_valid_port_spec 校验）
+nm_valid_port_list() {
+    local list="$1" item
+    [ -z "$list" ] && return 0
+    [ "$list" = "*" ] && return 0
+    for item in $(echo "$list" | tr ',' ' '); do
+        nm_valid_port_spec "$item" || return 1
+    done
+    return 0
+}
+
+# 转发目标：IPv4 字面地址 / IPv6 字面地址（不带前缀）/ MAC / 主机名（跟踪锚点）
+# 拒绝垃圾值写入 firewall 配置（坏值会让 fw4 reload 整体失败，连带后续所有防火墙改动）
+nm_valid_target() {
+    local t="$1"
+    [ -z "$t" ] && return 0
+    case "$t" in
+        */*) return 1 ;;   # 目标不接受网段/前缀
+    esac
+    # MAC 先判定（MAC 本身含冒号，若先走 IPv6 分支会被误拒）
+    nm_valid_mac "$t" && return 0
+    case "$t" in
+        *:*)
+            ban_valid_v6 "$t" && return 0
+            return 1
+            ;;
+    esac
+    echo "$t" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && { ban_valid_v4 "$t" && return 0; return 1; }
+    echo "$t" | grep -qE '^[A-Za-z0-9._-]{1,64}$' && return 0
+    return 1
+}
+
+# 防火墙规则字段校验：动作/协议/IP版本/端口/区域名
+rule_field_check() {
+    local tgt="$1" proto="$2" port="$3" fam="$4" src="$5" dst="$6"
+    case "$tgt" in
+        ACCEPT|DROP|REJECT|NOTRACK) ;;
+        *) error "动作必须是 ACCEPT / DROP / REJECT（收到: ${tgt:-空}）"; return 1 ;;
+    esac
+    # 协议允许单个或空格分隔的多个（兼容既有 "tcp udp" 规则编辑）
+    local ptok
+    [ -z "$proto" ] && { error "协议不能为空"; return 1; }
+    for ptok in $proto; do
+        case "$ptok" in
+            tcp|udp|tcpudp|both|icmp|icmpv6|all|any) ;;
+            *) error "协议必须是 tcp / udp / tcpudp / icmp / icmpv6 / all（收到: $ptok）"; return 1 ;;
+        esac
+    done
+    case "$fam" in
+        any|ipv4|ipv6) ;;
+        *) error "IP 版本必须是 any / ipv4 / ipv6（收到: ${fam:-空}）"; return 1 ;;
+    esac
+    nm_valid_port_list "$port" || { error "端口格式无效: $port（应为 8080 或 1000-2000）"; return 1; }
+    [ -n "$src" ] && { echo "$src" | grep -qE '^[A-Za-z0-9_*]{1,32}$' || { error "源区域名不合法: $src"; return 1; }; }
+    [ -n "$dst" ] && { echo "$dst" | grep -qE '^[A-Za-z0-9_*]{1,32}$' || { error "目标区域名不合法: $dst"; return 1; }; }
+    return 0
+}
+
+# 【v1.9.5】CIDR 纯化（格式 + 数值范围校验）：$1=源文件 $2=输出文件
+# 完整集合语义是"不在集合内即 drop"，坏行/缺段会误杀国内流量，因此校验必须到数值层。
+nm_filter_cidr_v4() {
+    awk -F'/' '
+        { gsub(/\r/, "", $0) }   # 兼容 CRLF 源文件（本身也没必要时先 tr）
+        NF==2 && $2 ~ /^[0-9]{1,2}$/ {
+            n=split($1, o, ".")
+            if (n != 4) next
+            ok=1
+            for (i=1;i<=4;i++) {
+                if (o[i] !~ /^[0-9]{1,3}$/) { ok=0; break }
+                if (o[i]+0 > 255 || o[i] ~ /^0[0-9]/) { ok=0; break }
+            }
+            p=$2+0
+            if (p > 32) ok=0
+            if (ok) print $1 "/" p
+        }' "$1" > "$2" 2>/dev/null
+}
+
+nm_filter_cidr_v6() {
+    awk -F'/' '
+        { gsub(/\r/, "", $0) }   # 兼容 CRLF 源文件
+        NF==2 && $2 ~ /^[0-9]{1,3}$/ {
+            a=$1; p=$2+0
+            if (p > 128) next
+            if (a !~ /^[0-9a-fA-F:]+$/ || index(a, ":") == 0) next
+            dbl=0; s=a
+            while (match(s, "::")) { dbl++; s=substr(s, RSTART+2) }
+            if (dbl > 1) next
+            g=split(a, parts, ":"); cnt=0; bad=0
+            for (i=1;i<=g;i++) {
+                if (parts[i] == "") continue
+                if (parts[i] !~ /^[0-9a-fA-F]{1,4}$/) { bad=1; break }
+                cnt++
+            }
+            if (bad) next
+            if (dbl == 1) { if (cnt > 7) next } else { if (cnt != 8) next }
+            print a "/" p
+        }' "$1" > "$2" 2>/dev/null
+}
+
+# 【v1.9.5】LAN 网段（按真实掩码计算）：输出 "网络地址/前缀长度"；掩码缺失按 /24
+nm_lan_cidr() {
+    local ip mask p
+    ip=$(uci -q get network.lan.ipaddr)
+    [ -n "$ip" ] || return 1
+    mask=$(uci -q get network.lan.netmask)
+    p=24
+    if [ -n "$mask" ]; then
+        p=$(echo "$mask" | awk -F. '{n=0; for(i=1;i<=4;i++){v=$i+0; if(v<0||v>255){n=-1; break} while(v>0){n+=v%2; v=int(v/2)}} print n}')
+        case "$p" in ''|*[!0-9]*) p=24 ;; esac
+        { [ "$p" -ge 8 ] && [ "$p" -le 32 ]; } 2>/dev/null || p=24
+    fi
+    echo "$(cidr_of_addr "$ip" "$p")"
+}
+
+# 判断 IPv4 是否落在给定 "网络/前缀" 内（纯整数运算，兼容无位运算的 BusyBox awk）
+nm_ip_in_cidr() {
+    local ip="$1" cidr="$2"
+    [ -n "$ip" ] && [ -n "$cidr" ] || return 1
+    awk -v ip="$ip" -v c="$cidr" '
+        function ip2int(s,  a,n){n=split(s,a,"."); if(n!=4) return -1;
+            for(i=1;i<=4;i++){ if(a[i]!~/^[0-9]{1,3}$/ || a[i]+0>255) return -1 }
+            return ((a[1]+0)*16777216)+((a[2]+0)*65536)+((a[3]+0)*256)+(a[4]+0) }
+        BEGIN{
+            split(c,z,"/"); net=ip2int(z[1]); p=z[2]+0; t=ip2int(ip)
+            if (net<0 || t<0 || p<0 || p>32) exit 1
+            unit=1; for (i=0;i<32-p;i++) unit*=2
+            if (int(t/unit) == int(net/unit)) exit 0
+            exit 1
+        }'
+}
+
+# 【v1.9.5】安全临时文件：不可预测文件名，失败返回空串
+nm_mktemp() {
+    local f
+    f=$(mktemp "${TMPDIR:-/tmp}/netmanager.XXXXXX" 2>/dev/null) || f=""
+    echo "$f"
+}
 
 # proto_match <条目proto> <待匹配proto>：返回0=匹配
 # fw4 语义：proto 缺省（空）= tcp+udp（both）
@@ -402,7 +581,18 @@ cmd_port_list() {
     
     # 用 uci show 一次性读取所有防火墙配置
     uci_data=$(uci -q show firewall 2>/dev/null)
-    
+
+    # 【v1.9.5】中间解析文件改用不可预测名（旧版 /tmp 固定名可被预置软链）
+    local pv4f pv6f pv6df
+    pv4f=$(nm_mktemp); pv6f=$(nm_mktemp); pv6df=$(nm_mktemp)
+    if [ -z "$pv4f" ] || [ -z "$pv6f" ] || [ -z "$pv6df" ]; then
+        [ -n "$pv4f" ] && rm -f "$pv4f" 2>/dev/null
+        [ -n "$pv6f" ] && rm -f "$pv6f" 2>/dev/null
+        error "无法创建临时文件（列表解析）"
+        echo "===END==="
+        return 1
+    fi
+
     echo "---IPV4---"
     
     # 解析 redirect 条目，输出到临时文件
@@ -447,15 +637,15 @@ cmd_port_list() {
                 printf "%d|%s|%s|%s|%s|%s|%s\n", i, names[i], proto, sp, dip, dp, en
             }
         }
-    }' > /tmp/fwm_pv4.txt
+    }' > "$pv4f"
     
     while IFS='|' read -r idx name proto sp dip dp en; do
         [ -z "$name" ] && continue
         pkts="0"
         [ -n "$sp" ] && pkts=$(get_port_pkts "$sp" ipv4 "$proto")
         echo "$idx|$name|$proto|$sp|$dip|$dp|$en|$pkts"
-    done < /tmp/fwm_pv4.txt
-    rm -f /tmp/fwm_pv4.txt
+    done < "$pv4f"
+    rm -f "$pv4f"
     
     echo "---IPV6---"
     
@@ -500,7 +690,7 @@ cmd_port_list() {
                 printf "%d|%s|%s|%s|%s|%s\n", i, names[i], proto, dps[i], en, dip
             }
         }
-    }' > /tmp/fwm_pv6.txt
+    }' > "$pv6f"
 
     # v1.8.3：读取跟踪锚点，供前端展示「动态跟随」状态
     track_data=$(uci -q show netmanager 2>/dev/null | grep '@v6track')
@@ -517,8 +707,8 @@ cmd_port_list() {
                 if (cur_p==P && cur_r==R) { print v; exit }
             }')
         echo "$idx|$name|$proto|$dp|$en|$pkts|$dip|$anchor"
-    done < /tmp/fwm_pv6.txt
-    rm -f /tmp/fwm_pv6.txt
+    done < "$pv6f"
+    rm -f "$pv6f"
 
     # v1.8.3：IPv6 端口映射（family=ipv6 的 DNAT redirect）单独成表。
     # 这类条目此前混在 IPv4 表里，目标显示为 IPv6，且与同端口 IPv4 条目
@@ -561,7 +751,7 @@ cmd_port_list() {
                 printf "%d|%s|%s|%s|%s|%s|%s\n", i, names[i], proto, sp, dip, dp, en
             }
         }
-    }' > /tmp/fwm_pv6d.txt
+    }' > "$pv6df"
 
     while IFS='|' read -r idx name proto sp dip dp en; do
         [ -z "$name" ] && continue
@@ -574,8 +764,8 @@ cmd_port_list() {
                 if (cur_p==P && cur_r==R) { print v; exit }
             }')
         echo "$idx|$name|$proto|$sp|$en|$pkts|$dip|$anchor|$dp"
-    done < /tmp/fwm_pv6d.txt
-    rm -f /tmp/fwm_pv6d.txt
+    done < "$pv6df"
+    rm -f "$pv6df"
 
     echo "===END==="
     write_log "DEBUG" "port_list: 列表加载完成"
@@ -657,15 +847,13 @@ cmd_port_add() {
     # 端口格式标准化：冒号转横线（OpenWrt要求 999-1520 而非 999:1520）
     port=$(echo "$port" | sed 's/:/-/g')
     dport=$(echo "$dport" | sed 's/:/-/g')
-    # 内部端口：留空则与外部端口一致；非空仅允许数字/横线范围格式
-    if [ -n "$dport" ]; then
-        case "$dport" in
-            *[!0-9-]*|-*) error "内部端口格式无效: $dport (应为 8080 或 1000-2000)"; exit 1 ;;
-            *-|*-*-*) error "内部端口格式无效: $dport (应为 8080 或 1000-2000)"; exit 1 ;;
-        esac
-    else
-        dport="$port"
-    fi
+    # 【v1.9.5】外部端口校验：单端口或 N-M 范围，1~65535，端点递增
+    # 背景：此前外部端口不校验，垃圾值写入 firewall 后 fw4 reload 整体失败，
+    #       会连带此后所有防火墙改动（加删规则、开关过滤）全部报错。
+    nm_valid_port_spec "$port" || { error "外部端口格式无效: $port（应为 8080 或 1000-2000，范围 1-65535）"; exit 1; }
+    # 内部端口：留空则与外部端口一致；非空须为合法端口规格
+    [ -z "$dport" ] && dport="$port"
+    nm_valid_port_spec "$dport" || { error "内部端口格式无效: $dport（应为 8080 或 1000-2000，范围 1-65535）"; exit 1; }
     if [ -n "$target" ]; then
         case "$target" in
             both|v4|v6)
@@ -681,6 +869,16 @@ cmd_port_add() {
         target="$DEFAULT_TARGET"
     fi
     [ -z "$ipver" ] && ipver="both"
+    # 【v1.9.5】协议/IP版本/目标地址校验（目标允许 IPv4/IPv6 字面地址、MAC、主机名锚点）
+    case "$proto" in
+        tcp|udp|both|tcpudp) ;;
+        *) error "协议必须是 tcp / udp / both（收到: $proto）"; exit 1 ;;
+    esac
+    case "$ipver" in
+        v4|v6|both) ;;
+        *) error "IP 版本必须是 v4 / v6 / both（收到: $ipver）"; exit 1 ;;
+    esac
+    nm_valid_target "$target" || { error "目标地址无效: $target（应为 IPv4/IPv6 地址，或主机名/MAC 锚点）"; exit 1; }
 
     if [ "$ipver" = "v4" ] || [ "$ipver" = "both" ]; then
         for p in $(echo "$proto" | sed 's/both/tcp udp/'); do
@@ -785,6 +983,32 @@ cmd_port_add() {
     info "完成！"
 }
 
+# 【v1.9.5】按端口+协议清理 IPv6 跟踪锚点（port_edit 迁移/停用锚点时调用）
+# 只删 port 与 proto 双匹配的条目，避免误删同端口另一协议族的锚点。
+v6_track_remove() {
+    local port="$1"; shift
+    local protos="$*"
+    local i=0 tp tr hit mp changed=0
+    [ -z "$port" ] && return 0
+    while uci -q get "netmanager.@v6track[$i]" >/dev/null 2>&1; do
+        tp=$(uci -q get "netmanager.@v6track[$i].port")
+        tr=$(uci -q get "netmanager.@v6track[$i].proto")
+        hit=0
+        if [ "$tp" = "$port" ]; then
+            for mp in $protos; do
+                proto_match "$tr" "$mp" && hit=1
+            done
+        fi
+        if [ "$hit" = "1" ]; then
+            uci delete "netmanager.@v6track[$i]"; changed=1
+        else
+            i=$((i+1))
+        fi
+    done
+    [ "$changed" = "1" ] && { uci commit netmanager 2>/dev/null; write_log "INFO" "v6track: 已清理端口 $port 的锚点"; }
+    return 0
+}
+
 # ========== 4. 编辑端口转发 ==========
 cmd_port_edit() {
     old_port="$1"; old_proto="$2"; new_port="$3"; new_proto="$4"; new_target="$5"; new_ipver="$6"; new_dport="$7"; old_ipver="$8"
@@ -805,17 +1029,35 @@ cmd_port_edit() {
     new_port=$(echo "$new_port" | sed 's/:/-/g')
     old_port=$(echo "$old_port" | sed 's/:/-/g')
     new_dport=$(echo "$new_dport" | sed 's/:/-/g')
-    # 内部端口格式校验：仅允许数字/横线范围（须在冒号转换之后进行）
-    case "$new_dport" in
-        *[!0-9-]*|-*) error "内部端口格式无效: $new_dport (应为 8080 或 1000-2000)"; exit 1 ;;
-        *-|*-*-*) error "内部端口格式无效: $new_dport (应为 8080 或 1000-2000)"; exit 1 ;;
+    # 【v1.9.5】外部/内部端口、协议、IP版本、目标地址全量校验（与 port_add 同一套）
+    # 背景：旧版仅校验内部端口，外部端口与目标 IP 的垃圾值会让 fw4 reload 整体失败。
+    nm_valid_port_spec "$new_port" || { error "新外部端口格式无效: $new_port（应为 8080 或 1000-2000，范围 1-65535）"; exit 1; }
+    nm_valid_port_spec "$new_dport" || { error "内部端口格式无效: $new_dport（应为 8080 或 1000-2000，范围 1-65535）"; exit 1; }
+    case "$new_proto" in
+        tcp|udp|tcpudp) ;;
+        *) error "协议必须是 tcp / udp / tcpudp（收到: $new_proto）"; exit 1 ;;
     esac
+    case "$new_ipver" in
+        v4|v6|both) ;;
+        *) error "IP 版本必须是 v4 / v6 / both（收到: $new_ipver）"; exit 1 ;;
+    esac
+    case "$old_ipver" in
+        v4|v6) ;;
+        *) error "旧条目的 IP 版本必须为 v4 / v6（收到: $old_ipver）"; exit 1 ;;
+    esac
+    nm_valid_target "$new_target" || { error "目标地址无效: $new_target（应为 IPv4/IPv6 地址，或主机名/MAC 锚点）"; exit 1; }
 
     # 生成要匹配的协议列表（处理 both/tcpudp/空值）
     match_old_protos=""
     case "$old_proto" in
         both|tcpudp) match_old_protos="tcp udp" ;;
         *) match_old_protos="$old_proto" ;;
+    esac
+    # 新协议同样展开（供锚点清理/登记按协议精确匹配）
+    match_new_protos=""
+    case "$new_proto" in
+        both|tcpudp) match_new_protos="tcp udp" ;;
+        *) match_new_protos="$new_proto" ;;
     esac
 
     # v1.8.10：按族定位旧条目（v4/v6 各自独立的 redirect，互不误伤）。
@@ -843,6 +1085,12 @@ cmd_port_edit() {
     # 若新族仍为 v6 会在下方按新参数重建。
     if [ "$old_ipver" = "v6" ]; then
         v6_remove_allow_rule "$old_port" ""
+    fi
+    # 【v1.9.5】旧锚点一并清理：编辑可能改端口/协议，或把目标改成字面 IPv6。
+    # 残留锚点会被 port_sync_v6 在下一个周期把 dest_ip 改回锚点解析值（静默覆盖用户设定）。
+    # 若新配置仍是"锚点跟踪"，下方 register 分支会按新参数重新登记，不会丢失跟踪能力。
+    if [ "$old_ipver" = "v6" ]; then
+        v6_track_remove "$old_port" $match_old_protos
     fi
 
     # 目标族解析：both=保留原族；v4/v6=切换到指定族
@@ -872,7 +1120,11 @@ cmd_port_edit() {
         uci set firewall.@redirect[$old_idx].dest_ip="$v6_target"
         # 登记/更新跟踪锚点（目标为 IPv4 锚点时）
         case "$new_target" in
-            *:*) ;;
+            *:*) 
+                # 【v1.9.5】目标改为字面 IPv6：不跟踪，同时清掉新端口可能残留的锚点
+                # （否则同步任务会把用户刚填的固定地址改回锚点解析结果）
+                v6_track_remove "$new_port" $match_new_protos
+                ;;
             *)
                 _ti=0; _tsec=""
                 while uci -q get "netmanager.@v6track[$_ti]" >/dev/null 2>&1; do
@@ -1498,6 +1750,8 @@ cmd_rule_add() {
     [ -z "$target" ] && target="ACCEPT"
     # 端口格式标准化：冒号转横线
     port=$(echo "$port" | sed 's/:/-/g')
+    # 【v1.9.5】字段校验（动作/协议/IP版本/端口/区域名），拒绝垃圾值写入 firewall
+    rule_field_check "$target" "$proto" "$port" "$fam" "$src" "$dst" || exit 1
     # 关键：@rule[-1] 只能引用已存在节点，必须先 add 才能落到新节点
     # （否则所有 set 会覆盖最后一条既有规则）
     uci add firewall rule > /dev/null
@@ -1520,12 +1774,19 @@ cmd_rule_edit() {
     idx="$1"; name="$2"; src="$3"; dst="$4"; proto="$5"; port="$6"; target="$7"; fam="${8:-any}"
     write_log "INFO" "rule_edit: 请求编辑 索引=$idx 名称=$name 源=$src 目标=$dst 协议=$proto 端口=$port 动作=$target IP版本=$fam"
     [ -z "$idx" ] && { error "用法: netmanager rule_edit <索引> <名称> <源> <目标> <协议> <端口> <动作> [IP版本]"; exit 1; }
+    # 【v1.9.5】索引必须是纯数字：@rule[-1] 语义会把 -1 指向最后一条规则，误改非目标规则
+    case "$idx" in
+        *[!0-9]*) error "规则索引必须为非负整数（收到: $idx）"; exit 1 ;;
+    esac
+    # 存在性判断用节点本身（旧版看 name 非空，无名规则会被误判"不存在"）
+    uci -q get "firewall.@rule[$idx]" >/dev/null 2>&1 || { error "规则索引 $idx 不存在"; exit 1; }
     old_name=$(uci get firewall.@rule[$idx].name 2>/dev/null)
-    [ -z "$old_name" ] && { error "规则索引 $idx 不存在"; exit 1; }
     # 【v1.4.6 P1】name 管道符校验（同 rule_add）
     [ -n "$name" ] && { rule_name_check "$name" || exit 1; }
     # 端口格式标准化
     port=$(echo "$port" | sed 's/:/-/g')
+    # 【v1.9.5】字段校验（空值表示保留原值，但显式给出的值必须合法）
+    rule_field_check "${target:-ACCEPT}" "${proto:-tcp}" "$port" "$fam" "$src" "$dst" || exit 1
     # 修改字段（空值保留原值）
     [ -n "$name" ] && uci set firewall.@rule[$idx].name="$name"
     if [ -n "$src" ]; then uci set firewall.@rule[$idx].src="$src"; else uci delete firewall.@rule[$idx].src 2>/dev/null; fi
@@ -1549,9 +1810,10 @@ cmd_rule_edit() {
 cmd_rule_toggle() {
     idx="$1"; en="$2"
     [ -z "$idx" ] && { error "用法: netmanager rule_toggle <索引> <1|0>"; exit 1; }
+    case "$idx" in *[!0-9]*) error "规则索引必须为非负整数（收到: $idx）"; exit 1 ;; esac
     case "$en" in 0|1) ;; *) error "启用值必须为 1 或 0"; exit 1 ;; esac
+    uci -q get "firewall.@rule[$idx]" >/dev/null 2>&1 || { error "规则索引 $idx 不存在"; exit 1; }
     name=$(uci get firewall.@rule[$idx].name 2>/dev/null)
-    [ -z "$name" ] && { error "规则索引 $idx 不存在"; exit 1; }
     if [ "$en" = "1" ]; then
         uci delete firewall.@rule[$idx].enabled 2>/dev/null
     else
@@ -1568,13 +1830,15 @@ cmd_rule_del() {
     idx="$1"
     write_log "INFO" "rule_del: 请求删除 索引=$idx"
     [ -z "$idx" ] && { error "用法: netmanager rule_del <规则索引>"; exit 1; }
-    name=$(uci get firewall.@rule[$idx].name 2>/dev/null)
-    if [ -n "$name" ]; then
+    # 【v1.9.5】索引校验 + 以节点判断存在性（旧版看 name 非空，无名规则删不掉）
+    case "$idx" in *[!0-9]*) error "规则索引必须为非负整数（收到: $idx）"; exit 1 ;; esac
+    if uci -q get "firewall.@rule[$idx]" >/dev/null 2>&1; then
+        name=$(uci get firewall.@rule[$idx].name 2>/dev/null)
         uci delete firewall.@rule[$idx]
         uci commit firewall
         rm -f /tmp/.uci/firewall 2>/dev/null
         /etc/init.d/firewall reload > /dev/null 2>&1
-        info "已删除规则: $name"
+        info "已删除规则: ${name:-#${idx}(未命名)}"
     else
         error "规则索引 $idx 不存在"
     fi
@@ -1583,6 +1847,9 @@ cmd_rule_del() {
 # ========== 8. SSH登录日志（适配dropbear + BusyBox） ==========
 cmd_ssh_log() {
     limit="${1:-50}"
+    # 【v1.9.5】limit 必须是纯数字，否则 tail/head 可能被当成非法参数（甚至变成文件名/选项）
+    case "$limit" in ''|*[!0-9]*) limit=50 ;; esac
+    [ "$limit" -gt 0 ] 2>/dev/null || limit=50
     echo "===SSH_LOG==="
 
     # dropbear日志格式示例:
@@ -1592,7 +1859,7 @@ cmd_ssh_log() {
 
     # 成功登录
     echo "---SUCCESS---"
-    logread 2>/dev/null | grep -i "dropbear" | grep -i "succeeded\|session opened" | tail -$limit | while read -r line; do
+    logread 2>/dev/null | grep -i "dropbear" | grep -i "succeeded\|session opened" | tail -n "$limit" | while read -r line; do
         # 时间：兼容 "Mon Aug 25 19:12:34 2026" 和 "Mon Aug 25 19:12:34" 两种格式
         log_time=$(echo "$line" | sed -n 's/^\([A-Z][a-z][a-z] [A-Z][a-z][a-z] [0-9]* [0-9:]*\).*/\1/p')
         [ -z "$log_time" ] && log_time=$(echo "$line" | awk '{print $1" "$2" "$3" "$4}')
@@ -1608,7 +1875,7 @@ cmd_ssh_log() {
 
     # 失败登录
     echo "---FAILED---"
-    logread 2>/dev/null | grep -i "dropbear" | grep -i "bad password\|invalid user\|exit before auth\|auth fail" | tail -$limit | while read -r line; do
+    logread 2>/dev/null | grep -i "dropbear" | grep -i "bad password\|invalid user\|exit before auth\|auth fail" | tail -n "$limit" | while read -r line; do
         log_time=$(echo "$line" | sed -n 's/^\([A-Z][a-z][a-z] [A-Z][a-z][a-z] [0-9]* [0-9:]*\).*/\1/p')
         [ -z "$log_time" ] && log_time=$(echo "$line" | awk '{print $1" "$2" "$3" "$4}')
         user=$(echo "$line" | sed -n "s/.*for '\([^']*\)'.*/\1/p")
@@ -1641,6 +1908,9 @@ cmd_ssh_log() {
 cmd_access_log() {
     port_filter="$1"
     limit="${2:-100}"
+    # 【v1.9.5】limit 纯数字化，避免 head 收到非法参数
+    case "$limit" in ''|*[!0-9]*) limit=100 ;; esac
+    [ "$limit" -gt 0 ] 2>/dev/null || limit=100
     load_config
     write_log "DEBUG" "access_log: 开始获取, 端口过滤=$port_filter 限制=$limit"
     echo "===ACCESS_LOG==="
@@ -1663,16 +1933,32 @@ cmd_access_log() {
                 continue
             fi
             echo "$proto|$src:$sport|$dst:$dport|已建立"
-        done | head -$limit
+        done | head -n "$limit"
         active_count=$(cat /proc/net/nf_conntrack 2>/dev/null | grep -c "ESTABLISHED" || echo 0)
     fi
     echo "ACTIVE_COUNT=$active_count"
 
-    # 入站连接统计（原始方向第一个dst是内网前缀 = 外部主动访问内网）
+    # 入站连接统计（原始方向第一个 dst 落在 LAN 网段 = 外部主动访问内网）
     in_count=0
     if [ -f /proc/net/nf_conntrack ]; then
-        lan_prefix=$(uci get network.lan.ipaddr 2>/dev/null | cut -d. -f1-3)
-        in_count=$(cat /proc/net/nf_conntrack 2>/dev/null | grep "ESTABLISHED" | awk -v lp="$lan_prefix" '{for(i=1;i<=NF;i++) if($i ~ /^dst=/) {if(index(substr($i,5),lp)==1) c++; break}} END{print c+0}')
+        # 【v1.9.5】按真实掩码算 LAN 网段（旧版固定取前三段，非 /24 会误判）
+        local lan_cidr
+        lan_cidr=$(nm_lan_cidr 2>/dev/null)
+        if [ -n "$lan_cidr" ]; then
+            in_count=$(cat /proc/net/nf_conntrack 2>/dev/null | grep "ESTABLISHED" | awk -v c="$lan_cidr" '
+                function ip2int(s,  a,n){n=split(s,a,"."); if(n!=4) return -1; return ((a[1]+0)*16777216)+((a[2]+0)*65536)+((a[3]+0)*256)+(a[4]+0)}
+                BEGIN{ split(c,z,"/"); net=ip2int(z[1]); p=z[2]+0; unit=1; for(i=0;i<32-p;i++) unit*=2 }
+                {
+                    for(i=1;i<=NF;i++) if($i ~ /^dst=/){
+                        d=substr($i,5)
+                        if (d ~ /:/) break
+                        t=ip2int(d)
+                        if (t>=0 && int(t/unit)==int(net/unit)) c2++
+                        break
+                    }
+                }
+                END{print c2+0}')
+        fi
     fi
     echo "IN_COUNT=$in_count"
 
@@ -1844,14 +2130,14 @@ cmd_static_bind() {
             error "IPv4 地址格式无效：$ip"
             return 1
         fi
-        local lanip lanprefix ipprefix
+        local lanip lannet
         lanip=$(uci -q get network.lan.ipaddr)
         if [ -n "$lanip" ]; then
             [ "$ip" = "$lanip" ] && { error "该 IPv4 是路由器自身地址，不可绑定"; return 1; }
-            lanprefix=$(echo "$lanip" | cut -d. -f1-3)
-            ipprefix=$(echo "$ip" | cut -d. -f1-3)
-            if [ "$lanprefix" != "$ipprefix" ]; then
-                error "IPv4 $ip 不在 LAN 网段 ${lanprefix}.0/24 内"
+            # 【v1.9.5】按真实掩码判断归属（旧版固定 /24，非 /24 网段会误判）
+            lannet=$(nm_lan_cidr)
+            if [ -n "$lannet" ] && ! nm_ip_in_cidr "$ip" "$lannet"; then
+                error "IPv4 $ip 不在 LAN 网段 $lannet 内"
                 return 1
             fi
         fi
@@ -1939,8 +2225,13 @@ cmd_backup() {
     if [ -e "$backup_file" ]; then
         backup_file="$backup_dir/netmanager-full-${ts}-$$.tar.gz"
     fi
-    local work_dir="/tmp/netmanager_backup_$$"
-    mkdir -p "$work_dir" 2>/dev/null
+    # 【v1.9.5】工作目录用 mktemp -d，避免 /tmp 下可预测目录名被预置软链
+    local work_dir
+    work_dir=$(mktemp -d "${TMPDIR:-/tmp}/netmanager_backup.XXXXXX" 2>/dev/null) || work_dir=""
+    if [ -z "$work_dir" ]; then
+        work_dir="/tmp/netmanager_backup_$$"
+        mkdir -p "$work_dir" 2>/dev/null
+    fi
 
     # 收集存在的配置文件
     local configs="firewall network dhcp dnssettings netmanager"
@@ -2048,7 +2339,8 @@ cmd_backup_list() {
 
 cmd_backup_restore() {
     backup_name="$1"
-    write_log "INFO" "backup_restore: 用户请求恢复备份 $backup_name"
+    local force="${2:-0}"
+    write_log "INFO" "backup_restore: 用户请求恢复备份 $backup_name force=$force"
     [ -z "$backup_name" ] && { error "用法: netmanager backup_restore <备份文件名>"; exit 1; }
     # v1.9.3：兼容整路径（backup 命令输出的是整路径，用户常直接回贴）
     case "$backup_name" in
@@ -2076,6 +2368,44 @@ cmd_backup_restore() {
         *) error "非法的备份文件名"; exit 1 ;;
     esac
 
+    # 【v1.9.5】恢复前"快照内容核验"：先看清包里到底有什么，再决定能否覆盖
+    # 背景：曾误用「重装后配置为空」的自动备份做恢复，直接冲掉了全部 IPv6 跟踪锚点与设置。
+    # 策略：会丢失现有配置/锚点时先返回 [NEED_CONFIRM]，由页面二次确认后带 force=1 执行，
+    #       不做静默覆盖（也不再"先备份再检查"白跑一趟自动备份）。
+    if [ "$backup_type" = "full" ]; then
+        if ! tar tzf "$backup_file" >/dev/null 2>&1; then
+            error "备份文件不是有效的 tar.gz（可能已损坏），已拒绝恢复"
+            exit 1
+        fi
+        local snap_cfg snap_track snap_settings cur_track cur_ports cur_settings lose=""
+        snap_cfg=$(tar xzf "$backup_file" -O ./netmanager 2>/dev/null)
+        [ -z "$snap_cfg" ] && snap_cfg=$(tar xzf "$backup_file" -O netmanager 2>/dev/null)
+        snap_track=$(printf '%s\n' "$snap_cfg" | grep -c '^config v6track' 2>/dev/null)
+        snap_settings=$(printf '%s\n' "$snap_cfg" | grep -c '^config settings' 2>/dev/null)
+        cur_track=$(uci show netmanager 2>/dev/null | grep -c '=v6track')
+        cur_ports=$(uci show netmanager 2>/dev/null | grep -c '=port')
+        cur_settings=$(uci -q get netmanager 2>/dev/null | grep -c '=settings')
+        [ -z "$snap_track" ] && snap_track=0
+        [ -z "$snap_settings" ] && snap_settings=0
+        [ -z "$cur_track" ] && cur_track=0
+        [ -z "$cur_ports" ] && cur_ports=0
+        [ -z "$cur_settings" ] && cur_settings=0
+        if [ -z "$snap_cfg" ] && [ "$cur_settings" -gt 0 ]; then
+            lose="目标快照内不含 netmanager 配置，恢复后会清空插件全部设置（当前 ${cur_ports} 条端口记录 / ${cur_track} 个 IPv6 跟踪锚点）"
+        elif [ "$snap_settings" -eq 0 ] && [ "$cur_settings" -gt 0 ]; then
+            lose="目标快照的 netmanager 配置里没有 settings 节（等于空配置），恢复后会清空插件全部设置"
+        elif [ "$snap_track" -lt "$cur_track" ]; then
+            lose="目标快照只有 ${snap_track} 个 IPv6 跟踪锚点，当前有 ${cur_track} 个；恢复后差额 $((cur_track - snap_track)) 条转发将失去「跟随前缀自动改写」能力（目标地址可能随前缀变化失效）"
+        fi
+        if [ -n "$lose" ] && [ "$force" != "1" ]; then
+            echo "[NEED_CONFIRM] 该备份会覆盖现有配置：${lose}"
+            echo "如确认要用该快照覆盖，请在页面再次确认（强制恢复）。"
+            audit_log "restore-refused" "file=$backup_name reason=${lose}"
+            exit 0
+        fi
+        [ -n "$lose" ] && audit_log "restore-forced" "file=$backup_name reason=${lose}"
+    fi
+
     # 恢复前自动备份当前配置（全配置）
     local pre_backup
     pre_backup=$(cmd_backup 2>/dev/null | tail -1)
@@ -2083,8 +2413,13 @@ cmd_backup_restore() {
 
     if [ "$backup_type" = "full" ]; then
         # v1.5.0 全配置恢复：解压 tar.gz，逐个恢复配置文件
-        local work_dir="/tmp/netmanager_restore_$$"
-        mkdir -p "$work_dir" 2>/dev/null
+        # 【v1.9.5】工作目录用 mktemp -d（可预测的 /tmp 目录名可能被预置为软链）
+        local work_dir
+        work_dir=$(mktemp -d "${TMPDIR:-/tmp}/netmanager_restore.XXXXXX" 2>/dev/null) || work_dir=""
+        if [ -z "$work_dir" ]; then
+            work_dir="/tmp/netmanager_restore_$$"
+            mkdir -p "$work_dir" 2>/dev/null
+        fi
         # v1.8.14 安全加固：解压前成员路径预检，拒绝 ../ 与绝对路径成员（防写穿工作目录）
         if tar tzf "$backup_file" 2>/dev/null | grep -Eq '(^|/)\.\./|^/'; then
             error "备份包含非法路径成员（../ 或绝对路径），已拒绝恢复"
@@ -2162,6 +2497,8 @@ cmd_backup_restore() {
     fi
 
     info "恢复前的配置已备份到: $pre_backup"
+    # 【v1.9.5】破坏性操作强制审计（不受 log_enable 控制，事后可追溯）
+    audit_log "restore" "file=$backup_name type=$backup_type cfg=${restored:-0} state=${state_restored:-0} force=$force pre_backup=$pre_backup"
 }
 
 cmd_backup_delete() {
@@ -2192,6 +2529,7 @@ cmd_backup_delete() {
 
     rm -f "$backup_file"
     info "已删除备份: $backup_name"
+    audit_log "backup-delete" "file=$backup_name path=$backup_file"
 }
 
 # ========== v1.5.0 新增：备份导入（从上传的 tar.gz 导入到备份目录） ==========
@@ -2239,6 +2577,7 @@ cmd_backup_import() {
 
     local size=$(wc -c < "$dest_file" 2>/dev/null || echo 0)
     info "备份已导入: $dest_file (${size}字节)"
+    audit_log "backup-import" "dest=$dest_file size=$size src=$filename"
     echo "$dest_file"
 }
 
@@ -2262,6 +2601,7 @@ cmd_backup_prune() {
         rm -f "$f" 2>/dev/null
     done
     info "已清理 ${to_remove} 个旧的自建备份（保留最近 ${keep} 个；导入备份不受影响）"
+    audit_log "backup-prune" "keep=$keep removed=$to_remove"
 }
 
 # ========== 文件上传与插件更新 ==========
@@ -2883,11 +3223,14 @@ cmd_log_query() {
     echo "COUNT_DEBUG=$cnt_debug"
 
     # 构建过滤管道
+    # 【v1.9.5】改用 mktemp 生成不可预测的临时文件，避免 /tmp 下可预测名被预置软链导致覆盖任意文件
     local filtered="$LOG_FILE"
-    local tmp_filter="/tmp/netmanager_log_filter_$$"
+    local tmp_filter="" tmp_filter2=""
     local need_tmp=0
 
     if [ "$level" != "ALL" ]; then
+        tmp_filter=$(nm_mktemp)
+        [ -n "$tmp_filter" ] || { error "无法创建临时文件（日志过滤）"; return 1; }
         grep "\[${level}\]" "$LOG_FILE" > "$tmp_filter" 2>/dev/null
         filtered="$tmp_filter"
         need_tmp=1
@@ -2895,9 +3238,19 @@ cmd_log_query() {
 
     if [ -n "$keyword" ]; then
         if [ $need_tmp -eq 1 ]; then
-            grep -i -- "$keyword" "$filtered" > "${tmp_filter}_2" 2>/dev/null
-            mv "${tmp_filter}_2" "$filtered" 2>/dev/null
+            tmp_filter2=$(nm_mktemp)
+            if [ -z "$tmp_filter2" ]; then
+                [ -f "$tmp_filter" ] && rm -f "$tmp_filter" 2>/dev/null
+                error "无法创建临时文件（日志过滤）"
+                return 1
+            fi
+            grep -i -- "$keyword" "$filtered" > "$tmp_filter2" 2>/dev/null
+            rm -f "$tmp_filter" 2>/dev/null
+            tmp_filter="$tmp_filter2"
+            filtered="$tmp_filter2"
         else
+            tmp_filter=$(nm_mktemp)
+            [ -n "$tmp_filter" ] || { error "无法创建临时文件（日志过滤）"; return 1; }
             grep -i -- "$keyword" "$LOG_FILE" > "$tmp_filter" 2>/dev/null
             filtered="$tmp_filter"
             need_tmp=1
@@ -3158,7 +3511,10 @@ china_load_set() {
     rm -f "$clean" "$ef" /tmp/netmanager_china_nft.err 2>/dev/null
 
     # 先过滤出纯净的 CIDR 行
-    grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' "$CHINA_LIST_FILE" > "$clean" 2>/dev/null
+    # 【v1.9.5】纯化同时做数值范围校验（octet ≤255 / prefix ≤32 / 拒前导零），见 nm_filter_cidr_v4。
+    # 旧版仅做正则格式匹配，999.1.1.1/99 这类值会混入集合：modern 模式整批失败，
+    # compat 模式逐行回退时坏行被跳过 → 残缺集合把缺段内的国内 IP 当境外丢弃。
+    nm_filter_cidr_v4 "$CHINA_LIST_FILE" "$clean"
     total=$(wc -l < "$clean" 2>/dev/null | tr -d ' ')
     [ "${total:-0}" -lt 50 ] && { rm -f "$clean"; echo 0; return; }
 
@@ -3237,6 +3593,13 @@ china_load_set() {
             done < "$clean"
             loaded="$ok_rows"
             write_log "INFO" "china_filter: (compat) 逐行回退完成: 成功=$ok_rows 失败=$bad_rows"
+            # 【v1.9.5】compat 也 fail-closed：坏行意味着集合缺段，语义上会把缺段内的
+            # 国内 IP 当境外丢弃。任一坏行即整体判失败，由上层中止应用（与 modern 一致）。
+            if [ "${bad_rows:-0}" -gt 0 ]; then
+                write_log "ERROR" "china_filter: (compat) 有 $bad_rows 行加载失败，集合不完整，按整体失败处理"
+                error "中国IP列表有 $bad_rows 行加载失败，已中止应用（防止不完整集合误杀国内流量）"
+                loaded=0
+            fi
         fi
     fi
 
@@ -3376,14 +3739,17 @@ china_download() {
         rm -f "$tmp" 2>/dev/null
         return 1
     fi
-    # 纯化：去 UTF-8 BOM(首字节EFBBBF)、去 CR(\r)、去以#开头注释/空行，仅保留合法 IPv4 CIDR
+    # 纯化：去 UTF-8 BOM(首字节EFBBBF)、去 CR(\r)，仅保留合法 IPv4 CIDR（含数值范围校验）
     local clean="/tmp/netmanager_china_clean.tmp"
-    rm -f "$clean" 2>/dev/null
+    local rawf="/tmp/netmanager_china_raw.tmp"
+    rm -f "$clean" "$rawf" 2>/dev/null
     if command -v sed >/dev/null 2>&1; then
-        sed '1s/^\xef\xbb\xbf//' "$tmp" 2>/dev/null | tr -d '\r' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' > "$clean" 2>/dev/null
+        sed '1s/^\xef\xbb\xbf//' "$tmp" 2>/dev/null | tr -d '\r' > "$rawf"
     else
-        tr -d '\r' < "$tmp" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' > "$clean" 2>/dev/null
+        tr -d '\r' < "$tmp" > "$rawf"
     fi
+    nm_filter_cidr_v4 "$rawf" "$clean"
+    rm -f "$rawf" 2>/dev/null
     local n
     n=$(wc -l < "$clean" 2>/dev/null | tr -d ' ')
     if [ "${n:-0}" -lt 100 ]; then
@@ -3710,7 +4076,9 @@ china6_load_set() {
     rm -f "$clean" "$ef" /tmp/netmanager_china6_nft.err 2>/dev/null
 
     # 仅保留合法 IPv6 CIDR 行
-    grep -E '^[0-9a-fA-F:]+/[0-9]{1,3}$' "$CHINA6_LIST_FILE" > "$clean" 2>/dev/null
+    # 【v1.9.5】纯化同时校验结构（组数/双冒号次数/每组 ≤4 位/前缀 ≤128），见 nm_filter_cidr_v6。
+    # 旧版仅匹配字符集，坏值会整批拖垮 nft 或在 compat 回退时造成残缺集合。
+    nm_filter_cidr_v6 "$CHINA6_LIST_FILE" "$clean"
     total=$(wc -l < "$clean" 2>/dev/null | tr -d ' ')
     [ "${total:-0}" -lt "$CHINA6_MIN_COUNT" ] && { rm -f "$clean"; echo 0; return; }
 
@@ -3779,6 +4147,12 @@ china6_load_set() {
             done < "$clean"
             loaded="$ok_rows"
             write_log "INFO" "china6_filter: (compat) 逐行回退完成: 成功=$ok_rows 失败=$bad_rows"
+            # 【v1.9.5】与 IPv4 一致：compat 也 fail-closed，坏行=残缺集合=误杀国内 IPv6
+            if [ "${bad_rows:-0}" -gt 0 ]; then
+                write_log "ERROR" "china6_filter: (compat) 有 $bad_rows 行加载失败，集合不完整，按整体失败处理"
+                error "中国IPv6列表有 $bad_rows 行加载失败，已中止应用（防止不完整集合误杀国内IPv6流量）"
+                loaded=0
+            fi
         fi
     fi
 
@@ -3907,14 +4281,17 @@ china6_download() {
         rm -f "$tmp" 2>/dev/null
         return 1
     fi
-    # 纯化：去 BOM、去 CR、仅保留合法 IPv6 CIDR
+    # 纯化：去 BOM、去 CR、仅保留合法 IPv6 CIDR（含结构校验：组数/双冒号/每组长度/前缀≤128）
     local clean="/tmp/netmanager_china6_clean.tmp"
-    rm -f "$clean" 2>/dev/null
+    local rawf="/tmp/netmanager_china6_raw.tmp"
+    rm -f "$clean" "$rawf" 2>/dev/null
     if command -v sed >/dev/null 2>&1; then
-        sed '1s/^\xef\xbb\xbf//' "$tmp" 2>/dev/null | tr -d '\r' | grep -E '^[0-9a-fA-F:]+/[0-9]{1,3}$' > "$clean" 2>/dev/null
+        sed '1s/^\xef\xbb\xbf//' "$tmp" 2>/dev/null | tr -d '\r' > "$rawf"
     else
-        tr -d '\r' < "$tmp" | grep -E '^[0-9a-fA-F:]+/[0-9]{1,3}$' > "$clean" 2>/dev/null
+        tr -d '\r' < "$tmp" > "$rawf"
     fi
+    nm_filter_cidr_v6 "$rawf" "$clean"
+    rm -f "$rawf" 2>/dev/null
     local n
     n=$(wc -l < "$clean" 2>/dev/null | tr -d ' ')
     if [ "${n:-0}" -lt "$CHINA6_MIN_COUNT" ]; then
@@ -4536,6 +4913,7 @@ cmd_uninstall() {
 
     info "开始卸载网络管理插件 (mode=$mode)..."
     write_log "INFO" "uninstall: 开始卸载 (mode=$mode keep_config=$keep_config)"
+    audit_log "uninstall" "mode=$mode keep_config=$keep_config version=$PLUGIN_VERSION"
 
     # 1. 先关闭中国IPv4/IPv6过滤与黑名单：清nft规则 + 移除cron + 删表
     echo "[1/8] 关闭中国IPv4/IPv6过滤与手动黑名单（清理nft规则、移除cron）..."
@@ -4561,9 +4939,15 @@ cmd_uninstall() {
     rm -f /etc/hotplug.d/iface/96-netmanager-v6sync
     # v1.8.3：移除 IPv6 目标同步定时任务
     if [ -f /etc/crontabs/root ] && grep -qF 'netmanager port_sync_v6' /etc/crontabs/root 2>/dev/null; then
-        grep -vF 'netmanager port_sync_v6' /etc/crontabs/root > /tmp/.nm_cron 2>/dev/null
-        cat /tmp/.nm_cron > /etc/crontabs/root
-        rm -f /tmp/.nm_cron
+        # 【v1.9.5】临时文件用 mktemp（旧版 /tmp/.nm_cron 可预测，有被预置软链风险）
+        crontmp=$(nm_mktemp)
+        if [ -n "$crontmp" ]; then
+            grep -vF 'netmanager port_sync_v6' /etc/crontabs/root > "$crontmp" 2>/dev/null
+            cat "$crontmp" > /etc/crontabs/root
+            rm -f "$crontmp"
+        else
+            sed -i '/netmanager port_sync_v6/d' /etc/crontabs/root 2>/dev/null
+        fi
         /etc/init.d/cron restart >/dev/null 2>&1
     fi
     rm -f /usr/sbin/dnssettings-apply.sh

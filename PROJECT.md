@@ -359,10 +359,10 @@ dnssettings-apply.sh 执行流程：
 
 | § | 文件 | 规模 | 用途 | 维护要点 |
 |---|------|------|------|----------|
-| §5.1 | `files/usr/sbin/netmanager` | 5004 行 | 后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载） | 单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1 |
+| §5.1 | `files/usr/sbin/netmanager` | 5388 行 | 后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载） | 单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1 |
 | §5.2 | `files/usr/sbin/dnssettings-apply.sh` | 547 行 | 上网设置应用脚本：把 /etc/config/dnssettings 写入 network/dhcp/dnsmasq 并 reload 服务 | 空值断网防护（peerdns=0 且 DNS 全空 → 拒写）是核心红线，勿删；应用前自动备份保留 5 份 |
 | §5.3 | `files/usr/sbin/dnssettings-backup.sh` | 27 行 | 上网设置备份脚本：独立备份 network/dhcp/dnssettings 到 /root/backup/ | 逻辑简单，注意与 apply 脚本的保留策略一致 |
-| §5.4 | `files/usr/lib/lua/luci/controller/netmanager.lua` | 556 行 | LuCI 控制器：注册全部页面路由 + API 分发（action 到后端命令桥接）+ multipart 上传处理 | api_handler 强制 POST；所有拼命令参数必经 shell_escape；csrf_check 403；插件页加 no-store 头防旧 JS |
+| §5.4 | `files/usr/lib/lua/luci/controller/netmanager.lua` | 560 行 | LuCI 控制器：注册全部页面路由 + API 分发（action 到后端命令桥接）+ multipart 上传处理 | api_handler 强制 POST；所有拼命令参数必经 shell_escape；csrf_check 403；插件页加 no-store 头防旧 JS |
 | §5.5 | `files/usr/lib/lua/luci/model/cbi/netmanager/dns_settings.lua` | 510 行 | 上网设置 CBI 模型：Map 绑定 /etc/config/dnssettings（wan/lan/dnsmasq/doh 等节 + 应用/备份按钮） | forward_v4/forward_v6 与 doh.upstream 为 DynamicList；DoH 节带状态灯与「测试上游」按钮；v1.9.4 起全页仅页签栏一个「应用配置」入口；按钮经 api 触发 POST 动作，不再走 GET 路由 |
 | §5.6 | `files/usr/lib/lua/luci/model/cbi/netmanager/dns_staticv6.lua` | 695 行 | 静态 IP 分配 CBI 模型：绑定 dhcp.host + 在线客户端速览（四数据源交叉）+ 冲突检测 | get_online_devices 四源（dnsmasq 租约/ARP/odhcpd/NDP）；first_opt() 替代 ucode 桥无 get_first；merge 只在 on_before_commit 执行 |
 | §5.7 | `files/usr/lib/lua/luci/view/netmanager/common_head.htm` | 240 行 | 全部视图公共头：CSS 样式 + 公共 JS（escapeHtml / nmFetch / CSRF token / withBusy） | nmFetch 支持 FormData/string/URLSearchParams 三种体，新增调用勿绕开它 |
@@ -377,7 +377,7 @@ dnssettings-apply.sh 执行流程：
 | §5.16 | `files/usr/lib/lua/luci/view/netmanager/ssh_log.htm` | 103 行 | SSH 登录日志页：成功/失败记录 + 失败 IP Top10 + 自动刷新 | 所有字段写 DOM 前转义（v1.4.4 修存储型 XSS） |
 | §5.17 | `files/usr/lib/lua/luci/view/netmanager/access_log.htm` | 171 行 | 端口访问日志页：活跃连接 / 入站出站计数 / 拦截统计 | 统一走 nmFetch；footer 版本号（登记处 5） |
 | §5.18 | `files/usr/lib/lua/luci/view/netmanager/ip_filter.htm` | 633 行 | IP过滤页（v1.8.19 新增）：中国 IPv4 / IPv6 访问限制 + 手动黑名单 / 白名单，四个子页签切换 | 四个页签由 nmSwitchPane/nmInitPanes 控制（localStorage 记忆）；四块内容从 settings.htm 迁入，JS 同步迁入本页 |
-| §5.19 | `files/usr/lib/lua/luci/view/netmanager/settings.htm` | 675 行 | 设置页：默认转发目标 / 系统工具 / 备份恢复 / 在线更新 / 插件更新 / 运行日志 / 卸载 | 三个版本号登记处（online_cur_version / plugin_version / footer）；v1.8.19 起过滤与名单已迁到 ip_filter.htm |
+| §5.19 | `files/usr/lib/lua/luci/view/netmanager/settings.htm` | 715 行 | 设置页：默认转发目标 / 系统工具 / 备份恢复 / 在线更新 / 插件更新 / 运行日志 / 卸载 | 三个版本号登记处（online_cur_version / plugin_version / footer）；v1.8.19 起过滤与名单已迁到 ip_filter.htm |
 | §5.20 | `files/etc/config/netmanager` | 17 行 | 防火墙模块 UCI 配置：默认目标 IP / 日志开关 / 中国 IPv4·IPv6 过滤参数 / 更新镜像 | china_filter_url/cron 与 china6_filter_url/cron 默认值即官方订阅源 |
 | §5.21 | `files/etc/config/dnssettings` | 30 行 | 上网设置模块 UCI 配置：wan / lan / dnsmasq / doh / actions 五节 | wan/lan/dnsmasq/doh 由 dns_settings.lua 绑定；doh.upstream 为 DoH 上游列表（默认阿里+腾讯）；actions 为按钮占位 |
 | §5.22 | `files/etc/init.d/netmanager-china` | 26 行 | 开机自启脚本：重建中国 IPv4/IPv6 过滤与黑名单 nft 规则 | START/STOP 顺序须晚于防火墙，确保 fw4 就绪 |
@@ -394,11 +394,11 @@ dnssettings-apply.sh 执行流程：
 | §5.33 | `istore/app-meta/Makefile` | 17 行 | 软件中心卡片元数据模板：META_TITLE/DESCRIPTION/AUTHOR/DEPENDS/TAGS/LUCI_ENTRY/WEBSITE + PKG_VERSION/PKG_RELEASE | PKG_VERSION/PKG_RELEASE 由 publish 脚本 sed 注入，勿写死；末尾 include ../../meta.mk |
 | §5.34 | `docs/gen_source_part.py` | 325 行 | 文档生成器：写 docs/source-full.md 源码全录 + PROJECT.md 第 5 章索引与第 9 章行号表 | 新增受控文件时在 FILES 列表补一条；第 9 章行号自动抓取，无需手改 |
 | §5.35 | `tools/trim_changelog.py` | 105 行 | 更新日志裁剪：docs/CHANGELOG.md 只保留最近 3 版，超出的段落归档到 docs/CHANGELOG-archive.md | 按标题去重、按版本倒序；CI 与 bump_version.py 自动调用，归档文件顺序勿手改 |
-| §5.36 | `docs/CHANGELOG.md` | 28 行 | 最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源 | 段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪 |
+| §5.36 | `docs/CHANGELOG.md` | 37 行 | 最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源 | 段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪 |
 | §5.37 | `docs/istore-publish.md` | 51 行 | iStore 上架与自动发版说明：一次性 Secret 配置、日常发版流程、本地出包、常见问题 | 与 README「构建与发版」章节互补，改动流水线时两边同步 |
 | §5.38 | `.gitattributes` | 15 行 | git 属性：强制文本文件 LF（路由器 BusyBox ash 不能吃 CRLF） | 二进制文件单独标注；CRLF 警告可忽略 |
 | §5.39 | `.gitignore` | 7 行 | 忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来 | 新增构建输出目录时同步补一条 |
-| §5.40 | `README.md` | 450 行 | 用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志 | L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要 |
+| §5.40 | `README.md` | 471 行 | 用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志 | L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要 |
 
 > 需要看某个文件的完整内容或某段实现，直接翻 [`docs/source-full.md`](source-full.md) 对应 §5.x 小节；
 > 想知道命令/函数在源码里的行号，见第 9 章（同样是自动抓取）。
@@ -694,50 +694,50 @@ dnssettings-apply.sh 执行流程：
 
 > 行号由 `docs/gen_source_part.py` 从当前源码自动抓取（v1.8.14 / main），改动后重跑本脚本即可刷新。
 
-### 9.1 后端 netmanager（5004 行）—— 命令入口
+### 9.1 后端 netmanager（5388 行）—— 命令入口
 
 | 行 | 命令 | 行 | 命令 |
 |----|------|----|------|
-| L135 | `cmd_overview` | L341 | `cmd_port_list` |
-| L651 | `cmd_port_add` | L789 | `cmd_port_edit` |
-| L917 | `cmd_port_del` | L1138 | `cmd_port_track_v6` |
-| L1190 | `cmd_port_sync_v6` | L1327 | `cmd_v6gw` |
-| L1445 | `cmd_rule_list` | L1481 | `cmd_rule_add` |
-| L1519 | `cmd_rule_edit` | L1549 | `cmd_rule_toggle` |
-| L1567 | `cmd_rule_del` | L1584 | `cmd_ssh_log` |
-| L1641 | `cmd_access_log` | L1772 | `cmd_block_detail` |
-| L1823 | `cmd_static_bind` | L1889 | `cmd_static_unbind` |
-| L1921 | `cmd_restart` | L1926 | `cmd_reload` |
-| L1931 | `cmd_backup` | L2003 | `cmd_backup_list` |
-| L2049 | `cmd_backup_restore` | L2167 | `cmd_backup_delete` |
-| L2198 | `cmd_backup_import` | L2246 | `cmd_backup_prune` |
-| L2271 | `cmd_upload_file` | L2334 | `cmd_plugin_update` |
-| L2463 | `cmd_plugin_version` | L2521 | `cmd_cleanup_uploads` |
-| L2573 | `cmd_update_check` | L2653 | `cmd_update_apply` |
-| L2764 | `cmd_set_update_mirror` | L2786 | `cmd_set_default_target` |
-| L2796 | `cmd_log_set` | L2815 | `cmd_log_get` |
-| L2835 | `cmd_log_clear` | L2850 | `cmd_log_query` |
-| L2919 | `cmd_log_export` | L2937 | `cmd_settings` |
-| L2960 | `cmd_version` | L3431 | `cmd_china_status` |
-| L3465 | `cmd_china_set_url` | L3479 | `cmd_china_set_cron` |
-| L3494 | `cmd_china_enable` | L3513 | `cmd_china_disable` |
-| L3523 | `cmd_china_update` | L3549 | `cmd_china_boot` |
-| L3584 | `cmd_china_filter` | L3602 | `cmd_china_allow_wan` |
-| L3960 | `cmd_china6_status` | L3988 | `cmd_china6_set_url` |
-| L4002 | `cmd_china6_set_cron` | L4017 | `cmd_china6_enable` |
-| L4036 | `cmd_china6_disable` | L4046 | `cmd_china6_update` |
-| L4060 | `cmd_china6_boot` | L4068 | `cmd_china6_filter` |
-| L4254 | `cmd_ban_list` | L4278 | `cmd_ban_add` |
-| L4312 | `cmd_ban_del` | L4332 | `cmd_ban_clear` |
-| L4345 | `cmd_blacklist` | L4434 | `cmd_wl_list` |
-| L4451 | `cmd_wl_add` | L4482 | `cmd_wl_del` |
-| L4500 | `cmd_wl_clear` | L4513 | `cmd_whitelist` |
-| L4532 | `cmd_uninstall` | L4778 | `cmd_doh_enable` |
-| L4831 | `cmd_doh_disable` | L4848 | `cmd_doh_apply` |
-| L4858 | `cmd_doh_status` | L4878 | `cmd_doh_test` |
-| L4890 | `cmd_doh_watch` | | |
+| L314 | `cmd_overview` | L520 | `cmd_port_list` |
+| L841 | `cmd_port_add` | L1013 | `cmd_port_edit` |
+| L1169 | `cmd_port_del` | L1390 | `cmd_port_track_v6` |
+| L1442 | `cmd_port_sync_v6` | L1579 | `cmd_v6gw` |
+| L1697 | `cmd_rule_list` | L1733 | `cmd_rule_add` |
+| L1773 | `cmd_rule_edit` | L1810 | `cmd_rule_toggle` |
+| L1829 | `cmd_rule_del` | L1848 | `cmd_ssh_log` |
+| L1908 | `cmd_access_log` | L2058 | `cmd_block_detail` |
+| L2109 | `cmd_static_bind` | L2175 | `cmd_static_unbind` |
+| L2207 | `cmd_restart` | L2212 | `cmd_reload` |
+| L2217 | `cmd_backup` | L2294 | `cmd_backup_list` |
+| L2340 | `cmd_backup_restore` | L2504 | `cmd_backup_delete` |
+| L2536 | `cmd_backup_import` | L2585 | `cmd_backup_prune` |
+| L2611 | `cmd_upload_file` | L2674 | `cmd_plugin_update` |
+| L2803 | `cmd_plugin_version` | L2861 | `cmd_cleanup_uploads` |
+| L2913 | `cmd_update_check` | L2993 | `cmd_update_apply` |
+| L3104 | `cmd_set_update_mirror` | L3126 | `cmd_set_default_target` |
+| L3136 | `cmd_log_set` | L3155 | `cmd_log_get` |
+| L3175 | `cmd_log_clear` | L3190 | `cmd_log_query` |
+| L3272 | `cmd_log_export` | L3290 | `cmd_settings` |
+| L3313 | `cmd_version` | L3797 | `cmd_china_status` |
+| L3831 | `cmd_china_set_url` | L3845 | `cmd_china_set_cron` |
+| L3860 | `cmd_china_enable` | L3879 | `cmd_china_disable` |
+| L3889 | `cmd_china_update` | L3915 | `cmd_china_boot` |
+| L3950 | `cmd_china_filter` | L3968 | `cmd_china_allow_wan` |
+| L4337 | `cmd_china6_status` | L4365 | `cmd_china6_set_url` |
+| L4379 | `cmd_china6_set_cron` | L4394 | `cmd_china6_enable` |
+| L4413 | `cmd_china6_disable` | L4423 | `cmd_china6_update` |
+| L4437 | `cmd_china6_boot` | L4445 | `cmd_china6_filter` |
+| L4631 | `cmd_ban_list` | L4655 | `cmd_ban_add` |
+| L4689 | `cmd_ban_del` | L4709 | `cmd_ban_clear` |
+| L4722 | `cmd_blacklist` | L4811 | `cmd_wl_list` |
+| L4828 | `cmd_wl_add` | L4859 | `cmd_wl_del` |
+| L4877 | `cmd_wl_clear` | L4890 | `cmd_whitelist` |
+| L4909 | `cmd_uninstall` | L5162 | `cmd_doh_enable` |
+| L5215 | `cmd_doh_disable` | L5232 | `cmd_doh_apply` |
+| L5242 | `cmd_doh_status` | L5262 | `cmd_doh_test` |
+| L5274 | `cmd_doh_watch` | | |
 
-### 9.2 controller/netmanager.lua（556 行）
+### 9.2 controller/netmanager.lua（560 行）
 
 | 行 | 函数/职责 |
 |----|-----------|
@@ -751,7 +751,7 @@ dnssettings-apply.sh 执行流程：
 | L95 | `setup_upload_handler()` |
 | L156 | `api_handler()` |
 
-### 9.3 视图 settings.htm（675 行）—— 前端函数
+### 9.3 视图 settings.htm（715 行）—— 前端函数
 
 | 行 | 函数 |
 |----|------|
@@ -767,13 +767,15 @@ dnssettings-apply.sh 执行流程：
 | L444 | `runAction()` |
 | L453 | `doBackup()` |
 | L462 | `listBackups()` |
-| L518 | `importBackup()` |
-| L545 | `pruneBackups()` |
-| L559 | `formatSize()` |
-| L565 | `restoreBackup()` |
-| L581 | `deleteBackup()` |
-| L597 | `uploadPlugin()` |
-| L639 | `uninstallPlugin()` |
+| L523 | `importBackup()` |
+| L550 | `pruneBackups()` |
+| L564 | `formatSize()` |
+| L571 | `backupRow()` |
+| L579 | `restoreBackup()` |
+| L595 | `sendRestore()` |
+| L620 | `deleteBackup()` |
+| L637 | `uploadPlugin()` |
+| L679 | `uninstallPlugin()` |
 
 ### 9.4 其余文件快速定位
 

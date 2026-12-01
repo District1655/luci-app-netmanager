@@ -1,6 +1,6 @@
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.4
+> 版本：v1.9.5
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -195,6 +195,18 @@ VERSION=1.8.14 RELEASE=1 FILES=files OUT=dist bash tools/build_apk.sh
 5. `publish-istore.yml`（Release published 事件触发）：构建 `ipk` + `apk` → 上传为 Release 资产 → 自动向 `istoreos/istore-repo`（base `pending`）与 `istoreos/openwrt-app-meta`（base `main`）提 PR
 6. 官方合并 `pending` 后，上游 `ci-pending.yml` 会把包 cherry-pick 到 main、删同名旧包、刷新索引，软件中心即更新
 7. 发版末尾自动清理历史：`tools/prune_history.sh` 只保留版本号最高的 10 个 Tag 与 Release，更早的连 Release 带 tag 一起删（按版本号排序，不是按发布时间；版本文字记录不受影响——最近 3 版在 `docs/CHANGELOG.md`，更早在 `docs/CHANGELOG-archive.md`）
+
+### 回归测试（设备端，只读）
+
+改动前后在真机上跑一遍，全部**只读**：不写 UCI 配置、不 reload 防火墙，跑在正在使用的路由器上也不影响业务。
+
+```sh
+# 把仓库拷到设备后（或用待发布脚本做发布前预检）
+sh tests/run.sh                      # 语法检查 + 后端单元 + 页面 13 项 + 渲染冒烟
+sh tests/run.sh /tmp/netmanager      # 只测指定脚本的后端校验器
+```
+
+末行固定输出 `RESULT=ALL_PASS` 或 `RESULT=HAS_FAIL`，见 [`tests/README.md`](tests/README.md)。
 
 ### 版本历史保留策略
 
@@ -427,7 +439,16 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.4（2026-12-01）**
+**最近一版：v1.9.5（2026-12-01）**
+
+- **端口转发/防火墙规则全字段后端校验**：外部端口、内部端口、协议、IP 版本、目标地址、动作、区域名逐项校验；坏值不再能写进 `firewall` 配置（此前一个垃圾端口就能让 `fw4 reload` 整体失败，连带之后所有防火墙改动一起丢）
+- **编辑 v6 转发时清理旧跟踪锚点**：改端口/协议或改成字面 IPv6 后，旧锚点不再残留（残留会被 5 分钟一次的同步任务把 `dest_ip` 改回锚点值，静默覆盖用户设定）
+- **恢复备份先核验快照，不静默覆盖**：会丢配置/丢锚点时返回 `[NEED_CONFIRM]` 拒绝执行，页面二次确认后带 `force=1` 才恢复；`/root/netmanager-audit/audit.log` 记录卸载/恢复/删除/导入
+- **中国 IP 列表纯化到数值层**：IPv4 每段 ≤255、前缀 ≤32、拒前导零；IPv6 校验组数/双冒号/每组长度/前缀 ≤128；`compat` 回退改为 fail-closed（有坏行即整体中止，不再"缺段仍生效"误杀国内流量）
+- **日志/统计收紧**：`ssh_log`/`access_log` 条数参数强制数字并加引号；LAN 网段按真实掩码计算（非 /24 不再误判）；日志过滤、备份/恢复工作目录改用 `mktemp`
+- **回归基线入仓**：新增 `tests/`（`run.sh` 一键串跑、`shell-unit.sh` 后端校验用例、`regress-dns.lua` 页面 13 项、`smoke-render.lua` 渲染冒烟），全部只读，可在生产路由器直接跑
+
+**v1.9.4（2026-12-01）**
 
 - **修复页签栏左侧一排空白灰框**：补载 ui.js 后 `L.ui.tabs` 把带 `data-tab` 的页签按钮当成 CBI 面板，自动生成一条空标题 `cbi-tabmenu`；改用 `data-pane`（与 IP过滤页一致）
 - **真正只留一个应用入口**：删除 DoH 节内独立「应用设置」按钮（能力是总「应用配置」的子集），文案统一指向页签栏按钮
