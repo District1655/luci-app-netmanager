@@ -3,6 +3,11 @@
 > `docs/CHANGELOG.md` 只保留最近 3 个版本，这里存放被挤出的更早版本。
 > 由 `tools/trim_changelog.py` 自动维护，按版本倒序排列，勿手工调整顺序。
 
+### v1.8.25 (2026-11-30)
+- **Release 页只放本次更新说明**：`build.yml` 的 Release body 精简成「版本号 + 当前版本更新日志」，去掉功能清单、安装方法、命令行用法等长文，同时关掉 GitHub 自动生成的 `generate_release_notes`（不再混入 Contributors 列表）。以后 Releases 页面逐版清清爽爽，长文档统一回 README 看。
+- **更新日志固定保留最近 3 版**：新增 `tools/trim_changelog.py`，`docs/CHANGELOG.md` 超过 3 版的历史段落自动挪到 `docs/CHANGELOG-archive.md`（按版本倒序、按标题去重、可重复执行，不会丢历史）。
+- **全流程自动化**：CI 补完日志后会自动裁剪、有变化就提交（`[skip ci]`）；`tools/bump_version.py` 升版时也会顺手裁剪，发版只需「bump + 写一段日志 + push」。
+
 ### v1.8.24 (2026-11-30)
 - **修复 25.12 上打开「静态IP分配」/「上网设置」报 `module 'uci' not found`（issue #4）**：25.12 起 LuCI 默认镜像不带 Lua 运行时，装了 `luci-compat` 后 controller 能注册，但 CBI 模型里 `require "uci"` 依赖的是 Lua 的 uci 绑定，而 `luci-compat` / `luci-lua-runtime` 并不带它——于是打开任何 CBI 页都会在 `ucodebridge.lua` 抛 `module 'uci' not found`。修复方式是把 `libuci-lua` 写进包依赖：`.apk`（`tools/build_apk.sh`）与 `.ipk`（`tools/build_ipk.py`）的 Depends 都补上，`apk`/`opkg` 安装时自动从源里拉。用 `.tar.gz` 脚本手装的，需先手动 `apk add libuci-lua`。
 - **README 补「运行依赖」说明**：明确 25.12+ 需要 `luci-compat` + `libuci-lua`，并区分「包装自动补齐」与「脚本手装需自备」。

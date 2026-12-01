@@ -281,6 +281,49 @@ local function _runtime_dns_panel()
     return html
 end
 
+-- v1.9.0：WAN 侧加密 DNS（DoH）可选能力
+-- 开启才按需拉取 https-dns-proxy 依赖；dnsmasq 切换/还原复用包 init 机制
+s = m2:section(NamedSection, "doh", "dnssettings", translate("WAN 侧加密 DNS（DoH）"))
+s.description = translate("可选能力：开启后路由器自身发出的 DNS 查询走阿里+腾讯 DoH 加密上游（IPv4/IPv6 均加密），不开启不安装任何额外依赖。双上游全挂时自动回退明文 DNS，恢复后自动切回。")
+
+o = s:option(DummyValue, "_doh_state", translate("当前状态"))
+o.rawhtml = true
+o.cfgvalue = function()
+    local out = luci.sys.exec("/usr/sbin/netmanager doh_status 2>/dev/null") or ""
+    local en = out:match("ENABLED=(%d)") or "0"
+    local run = out:match("RUNNING=(%d+)") or "0"
+    local fb = out:match("FALLBACK_ACTIVE=(%d)") or "0"
+    local mode = out:match("DNSMASQ_MODE=(%w+)") or "plaintext"
+    if en ~= "1" then return "未开启（明文 DNS）" end
+    if fb == "1" then return "<b style='color:#e6a23c'>已开启，但上游全挂，当前已回退明文 DNS</b>" end
+    if mode == "doh" and tonumber(run) >= 1 then
+        return "<b style='color:#67c23a'>已开启，DoH 生效中（进程 " .. run .. " 个）</b>"
+    end
+    return "已开启，但服务未运行（看门狗将自动自愈）"
+end
+
+o = s:option(Flag, "enable", translate("启用 WAN 侧加密 DNS"))
+o.default = o.disabled
+o.rmempty = false
+
+o = s:option(Flag, "hijack53", translate("强制接管 LAN 口 53 端口（DNS 劫持）"))
+o.default = o.disabled
+o.rmempty = false
+o.description = translate("风险提示：开启后 LAN 内设备所有 53 端口请求（含指向内网其他 DNS 服务器，如 AdGuard）都会被拉回路由器，内网自建 DNS 的分流/过滤将失效；路由器 DNS 故障时影响面扩大到全网（看门狗回退可缓解）。仅接管 53，不干扰客户端自带 DoH/DoT（443/853）。默认关闭，仅在需要防止设备绕过路由器 DNS 时开启。")
+
+o = s:option(Flag, "strict", translate("严格模式（上游全挂时不回退明文）"))
+o.default = o.disabled
+o.rmempty = false
+o.description = translate("开启后双 DoH 上游均不可用时仅告警、不回退明文（期间解析可能失败）；关闭则自动回退明文保证可用性，恢复后自动切回 DoH。")
+
+o = s:option(Button, "_doh_test", translate("测试上游"))
+o.inputtitle = translate("测试 DoH 上游")
+o.inputstyle = "apply"
+o.write = function()
+    local out = luci.sys.exec("/usr/sbin/netmanager doh_test 2>&1") or ""
+    m2.message = "DoH 测试结果：" .. out:gsub("%c", " "):gsub("%s+", " ")
+end
+
 s = m2:section(NamedSection, "actions", "dnssettings", translate("操作"))
 s.description = _runtime_dns_panel()
 
@@ -329,7 +372,13 @@ o.write = function()
     -- 真正重建网卡的场景由 hotplug 96-netmanager-v6sync 按 ifindex 变化处理。
 
     if rc == 0 then
-        m2.message = "配置已应用成功，已写入 /etc/config/ 并重载网络服务（详细输出见「设置 → 运行日志」）"
+        -- v1.9.0：收敛 WAN 侧加密 DNS 开关（按需装依赖/启动，或停止并还原明文）
+        local dok, drc, dout = pcall(run_dns_script, "/usr/sbin/netmanager doh_apply")
+        if dok and drc == 0 then
+            m2.message = "配置已应用成功，已写入 /etc/config/ 并重载网络服务（详细输出见「设置 → 运行日志」）"
+        else
+            m2.message = "加密 DNS 应用失败 (exit=" .. tostring(drc) .. ")：" .. to_one_line(dout)
+        end
     else
         m2.message = "配置应用失败 (exit=" .. tostring(rc) .. ")：" .. to_one_line(out)
     end
@@ -352,6 +401,7 @@ local function _ensure_dns_defaults()
         },
         dnsmasq = { enable = "1", noresolv = "0" },
         ipv6 = { lan_mode = "server", wan_prefix = "auto" },
+        doh = { enable = "0", strict = "0", hijack53 = "0", fallback_active = "0" },
     }
     local changed = false
 

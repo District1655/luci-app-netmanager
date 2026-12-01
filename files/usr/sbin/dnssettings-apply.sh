@@ -442,8 +442,15 @@ fi
 
 # ============================================================
 # 5. 配置 dnsmasq 全局转发
+#    v1.9.0：WAN 侧 DoH 开启且未处于回退态时，dnsmasq 上游由
+#    https-dns-proxy 包 init 接管（备份/切换/还原），此处跳过
+#    明文转发写入，避免覆盖包的接管配置。
 # ============================================================
-if [ "$DNSMASQ_ENABLE" = "1" ]; then
+DOH_EN=$(uci -q get dnssettings.doh.enable)
+DOH_FB=$(uci -q get dnssettings.doh.fallback_active)
+if [ "$DOH_EN" = "1" ] && [ "$DOH_FB" != "1" ]; then
+    log "WAN 侧加密 DNS 已开启：dnsmasq 上游由 https-dns-proxy 接管，跳过明文转发写入"
+elif [ "$DNSMASQ_ENABLE" = "1" ]; then
     # 清空旧的 server 列表（切换配置不留残留）
     uci delete dhcp.@dnsmasq[0].server 2>/dev/null
 
