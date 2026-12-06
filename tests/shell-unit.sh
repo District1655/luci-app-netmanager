@@ -105,6 +105,43 @@ else
     ng "mktemp 失败"
 fi
 
+echo "== selfheal_decide (v1.9.6 订阅自愈判定) =="
+# 参数: e4 e6 up4 up6 → 期望 "need4 need6"
+sd() {
+    if [ "$(selfheal_decide "$1" "$2" "$3" "$4")" = "$5" ]; then ok "$6"; else ng "$6"; fi
+}
+sd 1 1 1 1 "0 0" "开+规则在→不动"
+sd 0 0 1 1 "0 0" "关+规则在→不动"
+sd 1 1 0 0 "1 1" "开+缺失→重建"
+sd 0 0 0 0 "0 0" "关+缺失→绝不重建(保证关得掉)"
+sd 0 1 0 0 "0 1" "关v4留v6+缺失→只补v6"
+sd 1 0 0 0 "1 0" "留v4关v6+缺失→只补v4"
+sd 1 1 0 1 "1 0" "仅v4缺失→只补v4"
+sd 1 1 1 0 "0 1" "仅v6缺失→只补v6"
+sd "" "" 0 0 "0 0" "开关未设置→按关处理"
+
+echo "== selfheal cron 标记与清理模式兼容 =="
+line=$(grep -F 'netmanager china_selfheal >/dev/null' "$NM_BIN" | head -1)
+case "$line" in
+    *"china_filter update"*) ng "自愈 cron 会被 disable 误删" ;;
+    *) ok "disable 不会误删自愈 cron" ;;
+esac
+case "$line" in
+    *"netmanager china_filter"*) ok "uninstall 能清掉自愈 cron" ;;
+    *) ng "uninstall 清不掉自愈 cron" ;;
+esac
+
+echo "== selfheal uci 节路径（防回归） =="
+body=$(awk '/^cmd_china_selfheal\(\)/{f=1} f{print} f&&/^}/{exit}' "$NM_BIN")
+case "$body" in
+    *netmanager.global*) ng "selfheal 误用 netmanager.global（真实节为 settings）" ;;
+    *) ok "selfheal 未误用 global 节" ;;
+esac
+case "$body" in
+    *china_get_enable*china6_get_enable*) ok "selfheal 经 china_get_enable/china6_get_enable 读开关(settings)" ;;
+    *) ng "selfheal 未用标准开关读取助手" ;;
+esac
+
 echo "TOTAL=$total FAILS=$fails"
 [ "$fails" -eq 0 ] && echo "RESULT=ALL_PASS" || echo "RESULT=HAS_FAIL"
 [ "$fails" -eq 0 ] || exit 1

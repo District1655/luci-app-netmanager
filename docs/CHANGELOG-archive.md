@@ -3,6 +3,12 @@
 > `docs/CHANGELOG.md` 只保留最近 3 个版本，这里存放被挤出的更早版本。
 > 由 `tools/trim_changelog.py` 自动维护，按版本倒序排列，勿手工调整顺序。
 
+### v1.9.3 (2026-12-01)
+- **修复 WAN 页签输入框/下拉变空高框、依赖隐藏失效**：真机查实 iStoreOS 25.12 的 istorenas 主题模板全程不引入 `ui.js`（`cbi.js` 仅 argon 主题引入），而 Lua CBI 的 Value/ListValue 渲染为 `data-ui-widget` 占位 div，靠 `cbi_init()` 调 `L.ui` 生成真实控件；缺 ui.js 时 widget 循环抛错、其后的依赖隐藏（`cbi_d_update`）也不再执行——属固件级缺陷，本机所有 Lua CBI 页受影响。新增视图 `netmanager/cbi_ui_fix.htm` 在 body 内同步补载 ui.js（缺 cbi.js 时一并补），上网设置页与静态 IP 页均注入；修复后控件正常渲染、PPPoE 账号/密码随上网方式依赖隐藏。
+- **只保留一个「应用配置」按钮**：页签栏常驻按钮与「操作与状态」节内按钮能力完全相同（同触发 `actions._apply` 的 write），节内按钮隐藏渲染（保留 option 供常驻 submit 键触发），全页仅页签栏一个总应用按钮。
+- **卸载/备份完整性修复**：① 备份与恢复的状态列表补 `whitelist_v4/v6.list`（原先跨机恢复丢白名单）；② 恢复后补 `network reload` 与 DoH 收敛（`cmd_doh_apply`），原先恢复 WAN 方式/自定义 DNS 不生效、DoH 开关不收敛；③ 卸载 full 清理插件生成的 https-dns-proxy 包配置（带 managed 标记），用户自有配置不动；④ `backup_restore`/`backup_delete` 兼容整路径参数；⑤ 同秒连续备份防同名覆盖（追加 PID）。
+- **真机实测闭环**：备份成员 5 配置 + 6 列表齐全；同快照恢复逐字节一致；卸载 full 后文件/nft/cron/明文 DNS 无残留；重装后恢复黑名单 6/1 与白名单测试条目原样回位；回归 DoH 双上游 ok、路由器解析 ok、CBI 冒烟 33 选项 0 失败。
+
 ### v1.9.2 (2026-12-01)
 - **修复点「测试上游 / 应用设置 / 应用配置」必弹「某些设置未能保存：共有 3 项设置无法保存：没有可删除的相关项目」**：LuCI CBI 的 AbstractValue 默认 `rmempty=true`，提交时会对「无表单值」的选项执行 uci delete；状态灯 DummyValue 与三个按钮选项从不存 UCI，未点击的按钮+状态灯恰好 3 项每次提交都 delete 失败被记成保存错误。给这 4 个展示/按钮选项显式 `rmempty=false` 后不再触发 delete（真机 parse 模拟：4 选项 nil 提交 del 调用 0 次）。
 - **上网设置页改卡片式页签**（对齐 IP过滤页观感）：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS（DoH）/ 操作与状态 五页签，localStorage 记忆；CBI 四个 Map 本就共用一个 form，页签只做视觉分组、隐藏页签输入仍随表单提交；页签栏右侧常驻「应用配置」按钮任意页签可一键应用；有校验错误时自动跳到含错误页签。页面过长问题消除。

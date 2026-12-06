@@ -359,7 +359,7 @@ dnssettings-apply.sh 执行流程：
 
 | § | 文件 | 规模 | 用途 | 维护要点 |
 |---|------|------|------|----------|
-| §5.1 | `files/usr/sbin/netmanager` | 5388 行 | 后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载） | 单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1 |
+| §5.1 | `files/usr/sbin/netmanager` | 5460 行 | 后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载） | 单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1 |
 | §5.2 | `files/usr/sbin/dnssettings-apply.sh` | 547 行 | 上网设置应用脚本：把 /etc/config/dnssettings 写入 network/dhcp/dnsmasq 并 reload 服务 | 空值断网防护（peerdns=0 且 DNS 全空 → 拒写）是核心红线，勿删；应用前自动备份保留 5 份 |
 | §5.3 | `files/usr/sbin/dnssettings-backup.sh` | 27 行 | 上网设置备份脚本：独立备份 network/dhcp/dnssettings 到 /root/backup/ | 逻辑简单，注意与 apply 脚本的保留策略一致 |
 | §5.4 | `files/usr/lib/lua/luci/controller/netmanager.lua` | 560 行 | LuCI 控制器：注册全部页面路由 + API 分发（action 到后端命令桥接）+ multipart 上传处理 | api_handler 强制 POST；所有拼命令参数必经 shell_escape；csrf_check 403；插件页加 no-store 头防旧 JS |
@@ -383,7 +383,7 @@ dnssettings-apply.sh 执行流程：
 | §5.22 | `files/etc/init.d/netmanager-china` | 26 行 | 开机自启脚本：重建中国 IPv4/IPv6 过滤与黑名单 nft 规则 | START/STOP 顺序须晚于防火墙，确保 fw4 就绪 |
 | §5.23 | `files/etc/hotplug.d/iface/95-netmanager-china` | 30 行 | WAN 上线热插拔：接口 up 时重应用过滤与黑名单（自愈） | 编号 95 保证在 fw4 默认 hotplug 之后执行 |
 | §5.24 | `files/etc/hotplug.d/iface/96-netmanager-v6sync` | 62 行 | WAN 上线热插拔：同步 IPv6 转发目标（前缀变化跟随） | 与 */10 cron 兜底互补，两者都要保留 |
-| §5.25 | `install.sh` | 148 行 | 一键安装脚本：7 步安装（复制文件/权限/符号链接/init/cron），支持 SKIP_UHTTPD_RESTART | 版本号登记处 2、3；新增安装产物须三处同步（install.sh / uninstall / files/） |
+| §5.25 | `install.sh` | 152 行 | 一键安装脚本：7 步安装（复制文件/权限/符号链接/init/cron），支持 SKIP_UHTTPD_RESTART | 版本号登记处 2、3；新增安装产物须三处同步（install.sh / uninstall / files/） |
 | §5.26 | `.github/workflows/build.yml` | 219 行 | CI：push main 时从 README 提版本 → 语法门禁 → 打 tar.gz → 打 tag → 发 Release（body 取自更新日志） | tag 已存在则整条跳过；重发同版本用 workflow_dispatch 勾 force |
 | §5.27 | `.github/workflows/publish-istore.yml` | 118 行 | CI：Release 发布后构建 ipk/apk、上传 Release 资产、自动向 istoreos/istore-repo（pending）与 openwrt-app-meta（main）提 PR | 依赖 ISTORE_TOKEN；未配置只构建不提 PR；支持 dry_run/version/release 三个手动入参 |
 | §5.28 | `.github/workflows/extract_changelog.awk` | 18 行 | Release body 提取脚本：从 docs/CHANGELOG.md 取出指定版本段落 | 注释里的版本号是历史记录，勿改 |
@@ -394,11 +394,11 @@ dnssettings-apply.sh 执行流程：
 | §5.33 | `istore/app-meta/Makefile` | 17 行 | 软件中心卡片元数据模板：META_TITLE/DESCRIPTION/AUTHOR/DEPENDS/TAGS/LUCI_ENTRY/WEBSITE + PKG_VERSION/PKG_RELEASE | PKG_VERSION/PKG_RELEASE 由 publish 脚本 sed 注入，勿写死；末尾 include ../../meta.mk |
 | §5.34 | `docs/gen_source_part.py` | 325 行 | 文档生成器：写 docs/source-full.md 源码全录 + PROJECT.md 第 5 章索引与第 9 章行号表 | 新增受控文件时在 FILES 列表补一条；第 9 章行号自动抓取，无需手改 |
 | §5.35 | `tools/trim_changelog.py` | 105 行 | 更新日志裁剪：docs/CHANGELOG.md 只保留最近 3 版，超出的段落归档到 docs/CHANGELOG-archive.md | 按标题去重、按版本倒序；CI 与 bump_version.py 自动调用，归档文件顺序勿手改 |
-| §5.36 | `docs/CHANGELOG.md` | 37 行 | 最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源 | 段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪 |
+| §5.36 | `docs/CHANGELOG.md` | 41 行 | 最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源 | 段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪 |
 | §5.37 | `docs/istore-publish.md` | 51 行 | iStore 上架与自动发版说明：一次性 Secret 配置、日常发版流程、本地出包、常见问题 | 与 README「构建与发版」章节互补，改动流水线时两边同步 |
 | §5.38 | `.gitattributes` | 15 行 | git 属性：强制文本文件 LF（路由器 BusyBox ash 不能吃 CRLF） | 二进制文件单独标注；CRLF 警告可忽略 |
 | §5.39 | `.gitignore` | 7 行 | 忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来 | 新增构建输出目录时同步补一条 |
-| §5.40 | `README.md` | 471 行 | 用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志 | L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要 |
+| §5.40 | `README.md` | 473 行 | 用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志 | L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要 |
 
 > 需要看某个文件的完整内容或某段实现，直接翻 [`docs/source-full.md`](source-full.md) 对应 §5.x 小节；
 > 想知道命令/函数在源码里的行号，见第 9 章（同样是自动抓取）。
@@ -694,7 +694,7 @@ dnssettings-apply.sh 执行流程：
 
 > 行号由 `docs/gen_source_part.py` 从当前源码自动抓取（v1.8.14 / main），改动后重跑本脚本即可刷新。
 
-### 9.1 后端 netmanager（5388 行）—— 命令入口
+### 9.1 后端 netmanager（5460 行）—— 命令入口
 
 | 行 | 命令 | 行 | 命令 |
 |----|------|----|------|
@@ -720,22 +720,22 @@ dnssettings-apply.sh 执行流程：
 | L3272 | `cmd_log_export` | L3290 | `cmd_settings` |
 | L3313 | `cmd_version` | L3797 | `cmd_china_status` |
 | L3831 | `cmd_china_set_url` | L3845 | `cmd_china_set_cron` |
-| L3860 | `cmd_china_enable` | L3879 | `cmd_china_disable` |
-| L3889 | `cmd_china_update` | L3915 | `cmd_china_boot` |
-| L3950 | `cmd_china_filter` | L3968 | `cmd_china_allow_wan` |
-| L4337 | `cmd_china6_status` | L4365 | `cmd_china6_set_url` |
-| L4379 | `cmd_china6_set_cron` | L4394 | `cmd_china6_enable` |
-| L4413 | `cmd_china6_disable` | L4423 | `cmd_china6_update` |
-| L4437 | `cmd_china6_boot` | L4445 | `cmd_china6_filter` |
-| L4631 | `cmd_ban_list` | L4655 | `cmd_ban_add` |
-| L4689 | `cmd_ban_del` | L4709 | `cmd_ban_clear` |
-| L4722 | `cmd_blacklist` | L4811 | `cmd_wl_list` |
-| L4828 | `cmd_wl_add` | L4859 | `cmd_wl_del` |
-| L4877 | `cmd_wl_clear` | L4890 | `cmd_whitelist` |
-| L4909 | `cmd_uninstall` | L5162 | `cmd_doh_enable` |
-| L5215 | `cmd_doh_disable` | L5232 | `cmd_doh_apply` |
-| L5242 | `cmd_doh_status` | L5262 | `cmd_doh_test` |
-| L5274 | `cmd_doh_watch` | | |
+| L3860 | `cmd_china_enable` | L3880 | `cmd_china_disable` |
+| L3890 | `cmd_china_update` | L3959 | `cmd_china_selfheal` |
+| L3982 | `cmd_china_boot` | L4019 | `cmd_china_filter` |
+| L4037 | `cmd_china_allow_wan` | L4406 | `cmd_china6_status` |
+| L4434 | `cmd_china6_set_url` | L4448 | `cmd_china6_set_cron` |
+| L4463 | `cmd_china6_enable` | L4483 | `cmd_china6_disable` |
+| L4493 | `cmd_china6_update` | L4507 | `cmd_china6_boot` |
+| L4515 | `cmd_china6_filter` | L4701 | `cmd_ban_list` |
+| L4725 | `cmd_ban_add` | L4759 | `cmd_ban_del` |
+| L4779 | `cmd_ban_clear` | L4792 | `cmd_blacklist` |
+| L4881 | `cmd_wl_list` | L4898 | `cmd_wl_add` |
+| L4929 | `cmd_wl_del` | L4947 | `cmd_wl_clear` |
+| L4960 | `cmd_whitelist` | L4979 | `cmd_uninstall` |
+| L5232 | `cmd_doh_enable` | L5285 | `cmd_doh_disable` |
+| L5302 | `cmd_doh_apply` | L5312 | `cmd_doh_status` |
+| L5332 | `cmd_doh_test` | L5344 | `cmd_doh_watch` |
 
 ### 9.2 controller/netmanager.lua（560 行）
 

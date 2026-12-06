@@ -7,6 +7,16 @@
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.9.6 (2026-12-06)
+
+> 主题：修复「重启后订阅不自动恢复、一直瘫到手动启用」——给订阅规则加高频自愈兜底，且严格跟随开关、保证随时关得掉。
+
+- **订阅规则自愈兜底（新增 `china_selfheal`）**：订阅规则只在内核 nft 内存里，重启即清空，靠开机重建（S99 自启 + WAN hotplug）恢复；那一下若没跑成，此前没有高频补跑兜底，会一直瘫到手动启用或每周更新 cron（真机实测一次重启后瘫约 15 小时）。新增 `*/10` cron：发现「开关=1 但对应规则链缺失」自动重建；动作写 syslog（`netmanager-selfheal`，不受 `log_enable` 限制），兜底一旦动作即说明开机重建曾失败，可追溯。
+- **严格跟随开关，保证关得掉**：判定实时读 uci 开关，与「关闭」流程天然互斥——开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族，关掉的族绝不碰。判定抽成纯函数 `selfheal_decide`，9 个单测覆盖 开/关 × 在/缺 全矩阵（关键用例：关+缺失→绝不重建；只关 v4 留 v6→只补 v6）。
+- **设备侧临时兜底自动迁移**：v1.9.5 时期曾在真机手工挂过临时 `selfheal.sh` + cron；本版自动识别并清理（脚本按内容标记识别，防误删同名用户文件），换成内置实现。cron 行尾标记含 `netmanager china_filter` 但不含 `china_filter update`：卸载按前缀统一清理、disable 的 `china_cron_remove` 不会误删——两种行为均有单测守护。
+- **全路径幂等补建**：install.sh、`china_filter boot`、v4/v6 enable 均补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖。仅 v6 缺失时只调 `china6_filter boot`，不打扰健康的 v4。
+- **真机验证（iStoreOS 25.12 x86_64）**：base64 无损部署，md5 与仓库一致；`sh -n` 通过；后端单测 **52/52**（9 条自愈判定矩阵 + 2 条 cron 标记兼容 + 2 条 uci 节路径防回归 + 原有 39）、前端回归 **13 项 FAILS=0**、模板冒烟通过。迁移实测：临时 `selfheal.sh` 与其 cron 被自动清除、内置 `*/10 china_selfheal` cron 就位（恰 1 条）；健康态空跑 rc=0 无误动作、无 syslog 误报；开关 1/1、v4/v6 规则链 1/1、`/etc/config/firewall` md5 不变、8 个 v6track 锚点、4 张 nft 表均与部署前一致。
+
 ### v1.9.5 (2026-12-01)
 
 > 主题：按《项目审查报告》逐项整改——把"能被写坏/被误覆盖/被静默绕过"的地方全部堵上，并加一道只读回归基线。
@@ -29,9 +39,3 @@
 - **性能与健壮性**：运行时 DNS 面板的 4 次 `uci get` + 1 次 `cat` 合并为单次 shell 调用（每次渲染少起 4 个进程）；默认值补齐后 `reload` 本 Map cursor，避免首装/升级首屏读到旧快照；补齐值加安全字符集校验，防止 `network` 现值含引号时拼进 shell 被截断。
 - **版本号不再写死**：`tools/bump_version.py` 同步 `istore/app-meta/Makefile` 的 `PKG_VERSION`（此前长期停在 1.8.14）。
 - **真机实测**：导入→列表可见→恢复→删除闭环通过；`backup_prune` 保留导入包；非法文件名/路径穿越被拒；CBI 冒烟展示项与按钮 nil 提交 `uci delete` 调用 0 次；页签模板渲染 5 个 `data-pane`、0 个 `data-tab`；恢复后 DoH/黑白名单/nft/cron/解析全部正常。
-
-### v1.9.3 (2026-12-01)
-- **修复 WAN 页签输入框/下拉变空高框、依赖隐藏失效**：真机查实 iStoreOS 25.12 的 istorenas 主题模板全程不引入 `ui.js`（`cbi.js` 仅 argon 主题引入），而 Lua CBI 的 Value/ListValue 渲染为 `data-ui-widget` 占位 div，靠 `cbi_init()` 调 `L.ui` 生成真实控件；缺 ui.js 时 widget 循环抛错、其后的依赖隐藏（`cbi_d_update`）也不再执行——属固件级缺陷，本机所有 Lua CBI 页受影响。新增视图 `netmanager/cbi_ui_fix.htm` 在 body 内同步补载 ui.js（缺 cbi.js 时一并补），上网设置页与静态 IP 页均注入；修复后控件正常渲染、PPPoE 账号/密码随上网方式依赖隐藏。
-- **只保留一个「应用配置」按钮**：页签栏常驻按钮与「操作与状态」节内按钮能力完全相同（同触发 `actions._apply` 的 write），节内按钮隐藏渲染（保留 option 供常驻 submit 键触发），全页仅页签栏一个总应用按钮。
-- **卸载/备份完整性修复**：① 备份与恢复的状态列表补 `whitelist_v4/v6.list`（原先跨机恢复丢白名单）；② 恢复后补 `network reload` 与 DoH 收敛（`cmd_doh_apply`），原先恢复 WAN 方式/自定义 DNS 不生效、DoH 开关不收敛；③ 卸载 full 清理插件生成的 https-dns-proxy 包配置（带 managed 标记），用户自有配置不动；④ `backup_restore`/`backup_delete` 兼容整路径参数；⑤ 同秒连续备份防同名覆盖（追加 PID）。
-- **真机实测闭环**：备份成员 5 配置 + 6 列表齐全；同快照恢复逐字节一致；卸载 full 后文件/nft/cron/明文 DNS 无残留；重装后恢复黑名单 6/1 与白名单测试条目原样回位；回归 DoH 双上游 ok、路由器解析 ok、CBI 冒烟 33 选项 0 失败。

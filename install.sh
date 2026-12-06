@@ -83,6 +83,10 @@ cp -f "$FILES_DIR/etc/hotplug.d/iface/96-netmanager-v6sync" /etc/hotplug.d/iface
 chmod +x /etc/hotplug.d/iface/96-netmanager-v6sync 2>/dev/null
 /etc/init.d/netmanager-china enable 2>/dev/null
 echo "  ✓ /etc/init.d/netmanager-china (开机自启)"
+# v1.9.6：安装订阅自愈兜底 cron（每10分钟，开关开但规则缺失→自动重建）；
+# 同时迁移清理 v1.9.5 时期的设备侧临时兜底；若开关已开而规则缺失会立即重建
+/usr/sbin/netmanager china_selfheal >/dev/null 2>&1
+echo "  ✓ 订阅自愈兜底 (每10分钟，防止开机重建失败后一直失效)"
 echo "  ✓ /etc/hotplug.d/iface/95-netmanager-china (WAN上线重应用)"
 echo "  ✓ /etc/hotplug.d/iface/96-netmanager-v6sync (IPv6前缀变更同步 + SSH监听自愈)"
 

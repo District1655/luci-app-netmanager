@@ -1,6 +1,6 @@
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.5
+> 版本：v1.9.6
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -439,7 +439,14 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.5（2026-12-01）**
+**最近一版：v1.9.6（2026-12-06）**
+
+- **订阅规则自愈兜底**：新增 `china_selfheal` + `*/10` cron——订阅规则只在内核内存里，重启即清空；开机重建若失败，此前会一直瘫到手动启用（真机实测瘫约 15 小时）；现在发现「开关开着但规则缺失」10 分钟内自动重建，并写 syslog 留痕（不受 log_enable 限制）
+- **严格跟随开关，保证关得掉**：判定实时读 uci 开关，开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族；判定抽成纯函数 `selfheal_decide`，9 个单测覆盖开/关 × 在/缺全矩阵（关键用例：关+缺失→绝不重建）
+- **临时兜底自动迁移**：自动识别并清理 v1.9.5 时期的设备侧临时 `selfheal.sh` 与其 cron（按内容标记识别，防误删同名用户文件），换成内置实现；cron 行尾标记保证「disable 不误删、uninstall 能清掉」，并有单测守护
+- **全路径兜底**：install.sh / 开机 boot / v4+v6 enable 都幂等补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖
+
+**v1.9.5（2026-12-01）**
 
 - **端口转发/防火墙规则全字段后端校验**：外部端口、内部端口、协议、IP 版本、目标地址、动作、区域名逐项校验；坏值不再能写进 `firewall` 配置（此前一个垃圾端口就能让 `fw4 reload` 整体失败，连带之后所有防火墙改动一起丢）
 - **编辑 v6 转发时清理旧跟踪锚点**：改端口/协议或改成字面 IPv6 后，旧锚点不再残留（残留会被 5 分钟一次的同步任务把 `dest_ip` 改回锚点值，静默覆盖用户设定）
@@ -459,11 +466,6 @@ IPv4（每行一个 CIDR）：
 
 - **修复 WAN 页签空高框/依赖隐藏失效**：固件 istorenas 主题不引入 ui.js 致 Lua CBI widget 不渲染（固件级缺陷）；新增 cbi_ui_fix.htm 补载 ui.js/cbi.js，上网设置页与静态 IP 页均注入
 - **卸载/备份补全**：备份/恢复纳入白名单列表；恢复后 network reload + DoH 收敛；卸载 full 清插件生成的 https-dns-proxy 配置；restore/delete 兼容整路径；同秒备份防覆盖。真机卸载→重装→恢复闭环实测通过
-
-**v1.9.2（2026-12-01）**
-
-- **修复提交误报「3 项设置无法保存：没有可删除的相关项目」**：CBI 默认 rmempty=true 会对不存 UCI 的状态灯/按钮选项执行 delete 失败；4 个展示/按钮选项改 rmempty=false
-- **上网设置页改卡片式页签**：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态五页签（记忆选择），页签栏常驻「应用配置」；单 form 语义不变，页面不再一屏拉到底
 
 
 ## 许可证

@@ -8,7 +8,7 @@
 ### 5.1 files/usr/sbin/netmanager
 
 - **用途**：后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载）
-- **规模**：5388 行
+- **规模**：5460 行
 - **维护要点**：单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1
 
 ```bash
@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.5"
+PLUGIN_VERSION="1.9.6"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -3886,6 +3886,7 @@ cmd_china_enable() {
         exit 1
     fi
     china_cron_install
+    selfheal_cron_ensure
     /etc/init.d/netmanager-china enable 2>/dev/null
     info "中国IPv4访问限制已开启（仅中国大陆IPv4可访问已开放端口）"
 }
@@ -3926,6 +3927,72 @@ v6sync_cron_ensure() {
     write_log "INFO" "v6sync: 已补建 */10 兜底 cron"
 }
 
+# 【v1.9.6】订阅规则自愈兜底。
+# 背景：订阅规则只在内核 nft 内存里，重启即清空；开机重建（S99 自启 + WAN hotplug）
+# 若那一下没跑成（时序/后台任务竞争），此前没有高频补跑兜底，会一直瘫到手动启用
+# 或每周更新 cron 才恢复（真机实测曾瘫约 15 小时）。
+# 铁律：开关实时读 uci，开关=0 一律不动（哪怕规则缺失），保证随时关得掉；
+# 只重建开关=1 的那一族，关掉的族绝不碰。
+# 纯判定函数（供 tests/shell-unit.sh 单测）：参数 e4 e6 up4 up6 → 输出 "need4 need6"
+selfheal_decide() {
+    local n4=0 n6=0
+    [ "$1" = "1" ] && [ "$3" = "0" ] && n4=1
+    [ "$2" = "1" ] && [ "$4" = "0" ] && n6=1
+    echo "$n4 $n6"
+}
+
+# 自愈兜底 cron 补建 + 迁移清理 v1.9.5 时期的设备侧临时兜底（幂等）。
+# cron 行尾标记含 "netmanager china_filter"：卸载按此前缀统一清理；
+# 不含 "china_filter update"，disable 的 china_cron_remove 不会误删它。
+selfheal_cron_ensure() {
+    local cr="/etc/crontabs/root"
+    mkdir -p /etc/crontabs 2>/dev/null
+    [ -f "$cr" ] || touch "$cr"
+    # 迁移：移除临时 selfheal.sh 的 cron 行（被内置 china_selfheal 取代）
+    if grep -qF 'netmanager/selfheal.sh' "$cr" 2>/dev/null; then
+        local tmp=$(nm_mktemp)
+        if [ -n "$tmp" ]; then
+            grep -vF 'netmanager/selfheal.sh' "$cr" > "$tmp" 2>/dev/null
+            cat "$tmp" > "$cr"
+            rm -f "$tmp"
+            /etc/init.d/cron reload 2>/dev/null
+            write_log "INFO" "selfheal: 已移除设备侧临时兜底 cron（被内置取代）"
+        fi
+    fi
+    # 迁移：临时脚本按内容标记识别后删除，避免误删同名用户文件
+    if [ -f /etc/netmanager/selfheal.sh ] && grep -q '订阅规则自愈兜底' /etc/netmanager/selfheal.sh 2>/dev/null; then
+        rm -f /etc/netmanager/selfheal.sh
+        write_log "INFO" "selfheal: 已移除设备侧临时兜底脚本"
+    fi
+    grep -qF 'netmanager china_selfheal' "$cr" 2>/dev/null && return 0
+    echo '*/10 * * * * /usr/sbin/netmanager china_selfheal >/dev/null 2>&1 # netmanager china_filter selfheal' >> "$cr"
+    /etc/init.d/cron reload 2>/dev/null
+    write_log "INFO" "selfheal: 已补建 */10 订阅自愈兜底 cron"
+}
+
+cmd_china_selfheal() {
+    load_config
+    selfheal_cron_ensure
+    local e4=$(china_get_enable) e6=$(china6_get_enable)
+    local up4=0 up6=0
+    nft list chain inet netmanager china_forward 2>/dev/null | grep -q 'china_v4' && up4=1
+    nft list chain inet netmanager6 china6_forward 2>/dev/null | grep -q 'china_v6' && up6=1
+    local need=$(selfheal_decide "$e4" "$e6" "$up4" "$up6")
+    local need4=${need%% *} need6=${need##* }
+    [ "$need4" = "0" ] && [ "$need6" = "0" ] && return 0
+    # syslog 留痕（不受 log_enable 开关限制）：兜底一旦动作，即说明开机重建曾失败
+    logger -t netmanager-selfheal -p daemon.warn "订阅开关开但规则缺失，自动重建: v4=$e4 v6=$e6 need4=$need4 need6=$need6"
+    write_log "WARN" "selfheal: 订阅开关开但规则缺失，自动重建 (v4=$e4 v6=$e6 need4=$need4 need6=$need6)"
+    if [ "$need4" = "1" ]; then
+        # v4 缺失：boot 会按各自开关重建 v4/v6/黑名单/白名单
+        cmd_china_boot
+    elif [ "$need6" = "1" ]; then
+        # 仅 v6 缺失：只重建 v6，不打扰健康的 v4
+        cmd_china6_boot
+    fi
+    return 0
+}
+
 cmd_china_boot() {
     load_config
     # IPv4 白名单
@@ -3958,6 +4025,8 @@ cmd_china_boot() {
     fi
     # v1.8.14：开机补建 */10 兜底 cron
     v6sync_cron_ensure
+    # v1.9.6：开机补建订阅自愈兜底 cron（含设备侧临时兜底迁移）
+    selfheal_cron_ensure
     return 0
 }
 
@@ -4420,6 +4489,7 @@ cmd_china6_enable() {
         exit 1
     fi
     china6_cron_install
+    selfheal_cron_ensure
     /etc/init.d/netmanager-china enable 2>/dev/null
     info "中国IPv6访问限制已开启（仅中国大陆IPv6可访问已开放端口）"
 }
@@ -5338,6 +5408,7 @@ usage() {
     echo "在线更新: update_check | update_apply | set_update_mirror <url|''>"
     echo "中国IPv4过滤: china_filter status | enable | disable | update | set_url <url> | set_cron <expr> | allow_wan on|off"
     echo "中国IPv6过滤: china6_filter status | enable | disable | update | set_url <url> | set_cron <expr>"
+    echo "订阅自愈: china_selfheal   # 开关开但规则缺失→自动重建（*/10 cron 兜底；开关关则绝不重建）"
     echo "加密DNS: doh_status | doh_enable | doh_disable | doh_apply | doh_test | doh_watch   # WAN侧DoH可选能力"
     echo "手动黑名单: blacklist list | add <ip/cidr> | del <ip/cidr> | clear [v4|v6|all] | apply"
     echo "手动白名单: whitelist list | add <ip/cidr> | del <ip/cidr> | clear [v4|v6|all] | apply"
@@ -5389,6 +5460,7 @@ case "$1" in
     set_update_mirror)  shift; cmd_set_update_mirror "$@" ;;
     china_filter)       shift; cmd_china_filter "$@" ;;
     china6_filter)      shift; cmd_china6_filter "$@" ;;
+    china_selfheal)     cmd_china_selfheal ;;
     blacklist)          shift; cmd_blacklist "$@" ;;
     whitelist)          shift; cmd_whitelist "$@" ;;
     doh_status)         cmd_doh_status ;;
@@ -10930,7 +11002,7 @@ exit 0
 ### 5.25 install.sh
 
 - **用途**：一键安装脚本：7 步安装（复制文件/权限/符号链接/init/cron），支持 SKIP_UHTTPD_RESTART
-- **规模**：148 行
+- **规模**：152 行
 - **维护要点**：版本号登记处 2、3；新增安装产物须三处同步（install.sh / uninstall / files/）
 
 ```bash
@@ -11019,6 +11091,10 @@ cp -f "$FILES_DIR/etc/hotplug.d/iface/96-netmanager-v6sync" /etc/hotplug.d/iface
 chmod +x /etc/hotplug.d/iface/96-netmanager-v6sync 2>/dev/null
 /etc/init.d/netmanager-china enable 2>/dev/null
 echo "  ✓ /etc/init.d/netmanager-china (开机自启)"
+# v1.9.6：安装订阅自愈兜底 cron（每10分钟，开关开但规则缺失→自动重建）；
+# 同时迁移清理 v1.9.5 时期的设备侧临时兜底；若开关已开而规则缺失会立即重建
+/usr/sbin/netmanager china_selfheal >/dev/null 2>&1
+echo "  ✓ 订阅自愈兜底 (每10分钟，防止开机重建失败后一直失效)"
 echo "  ✓ /etc/hotplug.d/iface/95-netmanager-china (WAN上线重应用)"
 echo "  ✓ /etc/hotplug.d/iface/96-netmanager-v6sync (IPv6前缀变更同步 + SSH监听自愈)"
 
@@ -12089,7 +12165,7 @@ if __name__ == "__main__":
 ```make
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.9.5
+PKG_VERSION:=1.9.6
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理
@@ -12563,7 +12639,7 @@ if __name__ == "__main__":
 ### 5.36 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：37 行
+- **规模**：41 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -12575,6 +12651,16 @@ if __name__ == "__main__":
 > `README.md` 只保留「最近三版要点 + 指向本文件的链接」。
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
+
+### v1.9.6 (2026-12-06)
+
+> 主题：修复「重启后订阅不自动恢复、一直瘫到手动启用」——给订阅规则加高频自愈兜底，且严格跟随开关、保证随时关得掉。
+
+- **订阅规则自愈兜底（新增 `china_selfheal`）**：订阅规则只在内核 nft 内存里，重启即清空，靠开机重建（S99 自启 + WAN hotplug）恢复；那一下若没跑成，此前没有高频补跑兜底，会一直瘫到手动启用或每周更新 cron（真机实测一次重启后瘫约 15 小时）。新增 `*/10` cron：发现「开关=1 但对应规则链缺失」自动重建；动作写 syslog（`netmanager-selfheal`，不受 `log_enable` 限制），兜底一旦动作即说明开机重建曾失败，可追溯。
+- **严格跟随开关，保证关得掉**：判定实时读 uci 开关，与「关闭」流程天然互斥——开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族，关掉的族绝不碰。判定抽成纯函数 `selfheal_decide`，9 个单测覆盖 开/关 × 在/缺 全矩阵（关键用例：关+缺失→绝不重建；只关 v4 留 v6→只补 v6）。
+- **设备侧临时兜底自动迁移**：v1.9.5 时期曾在真机手工挂过临时 `selfheal.sh` + cron；本版自动识别并清理（脚本按内容标记识别，防误删同名用户文件），换成内置实现。cron 行尾标记含 `netmanager china_filter` 但不含 `china_filter update`：卸载按前缀统一清理、disable 的 `china_cron_remove` 不会误删——两种行为均有单测守护。
+- **全路径幂等补建**：install.sh、`china_filter boot`、v4/v6 enable 均补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖。仅 v6 缺失时只调 `china6_filter boot`，不打扰健康的 v4。
+- **真机验证（iStoreOS 25.12 x86_64）**：base64 无损部署，md5 与仓库一致；`sh -n` 通过；后端单测 **52/52**（9 条自愈判定矩阵 + 2 条 cron 标记兼容 + 2 条 uci 节路径防回归 + 原有 39）、前端回归 **13 项 FAILS=0**、模板冒烟通过。迁移实测：临时 `selfheal.sh` 与其 cron 被自动清除、内置 `*/10 china_selfheal` cron 就位（恰 1 条）；健康态空跑 rc=0 无误动作、无 syslog 误报；开关 1/1、v4/v6 规则链 1/1、`/etc/config/firewall` md5 不变、8 个 v6track 锚点、4 张 nft 表均与部署前一致。
 
 ### v1.9.5 (2026-12-01)
 
@@ -12598,12 +12684,6 @@ if __name__ == "__main__":
 - **性能与健壮性**：运行时 DNS 面板的 4 次 `uci get` + 1 次 `cat` 合并为单次 shell 调用（每次渲染少起 4 个进程）；默认值补齐后 `reload` 本 Map cursor，避免首装/升级首屏读到旧快照；补齐值加安全字符集校验，防止 `network` 现值含引号时拼进 shell 被截断。
 - **版本号不再写死**：`tools/bump_version.py` 同步 `istore/app-meta/Makefile` 的 `PKG_VERSION`（此前长期停在 1.8.14）。
 - **真机实测**：导入→列表可见→恢复→删除闭环通过；`backup_prune` 保留导入包；非法文件名/路径穿越被拒；CBI 冒烟展示项与按钮 nil 提交 `uci delete` 调用 0 次；页签模板渲染 5 个 `data-pane`、0 个 `data-tab`；恢复后 DoH/黑白名单/nft/cron/解析全部正常。
-
-### v1.9.3 (2026-12-01)
-- **修复 WAN 页签输入框/下拉变空高框、依赖隐藏失效**：真机查实 iStoreOS 25.12 的 istorenas 主题模板全程不引入 `ui.js`（`cbi.js` 仅 argon 主题引入），而 Lua CBI 的 Value/ListValue 渲染为 `data-ui-widget` 占位 div，靠 `cbi_init()` 调 `L.ui` 生成真实控件；缺 ui.js 时 widget 循环抛错、其后的依赖隐藏（`cbi_d_update`）也不再执行——属固件级缺陷，本机所有 Lua CBI 页受影响。新增视图 `netmanager/cbi_ui_fix.htm` 在 body 内同步补载 ui.js（缺 cbi.js 时一并补），上网设置页与静态 IP 页均注入；修复后控件正常渲染、PPPoE 账号/密码随上网方式依赖隐藏。
-- **只保留一个「应用配置」按钮**：页签栏常驻按钮与「操作与状态」节内按钮能力完全相同（同触发 `actions._apply` 的 write），节内按钮隐藏渲染（保留 option 供常驻 submit 键触发），全页仅页签栏一个总应用按钮。
-- **卸载/备份完整性修复**：① 备份与恢复的状态列表补 `whitelist_v4/v6.list`（原先跨机恢复丢白名单）；② 恢复后补 `network reload` 与 DoH 收敛（`cmd_doh_apply`），原先恢复 WAN 方式/自定义 DNS 不生效、DoH 开关不收敛；③ 卸载 full 清理插件生成的 https-dns-proxy 包配置（带 managed 标记），用户自有配置不动；④ `backup_restore`/`backup_delete` 兼容整路径参数；⑤ 同秒连续备份防同名覆盖（追加 PID）。
-- **真机实测闭环**：备份成员 5 配置 + 6 列表齐全；同快照恢复逐字节一致；卸载 full 后文件/nft/cron/明文 DNS 无残留；重装后恢复黑名单 6/1 与白名单测试条目原样回位；回归 DoH 双上游 ok、路由器解析 ok、CBI 冒烟 33 选项 0 失败。
 
 
 ```
@@ -12717,13 +12797,13 @@ dist/
 ### 5.40 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：471 行
+- **规模**：473 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.5
+> 版本：v1.9.6
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -13162,7 +13242,14 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.5（2026-12-01）**
+**最近一版：v1.9.6（2026-12-06）**
+
+- **订阅规则自愈兜底**：新增 `china_selfheal` + `*/10` cron——订阅规则只在内核内存里，重启即清空；开机重建若失败，此前会一直瘫到手动启用（真机实测瘫约 15 小时）；现在发现「开关开着但规则缺失」10 分钟内自动重建，并写 syslog 留痕（不受 log_enable 限制）
+- **严格跟随开关，保证关得掉**：判定实时读 uci 开关，开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族；判定抽成纯函数 `selfheal_decide`，9 个单测覆盖开/关 × 在/缺全矩阵（关键用例：关+缺失→绝不重建）
+- **临时兜底自动迁移**：自动识别并清理 v1.9.5 时期的设备侧临时 `selfheal.sh` 与其 cron（按内容标记识别，防误删同名用户文件），换成内置实现；cron 行尾标记保证「disable 不误删、uninstall 能清掉」，并有单测守护
+- **全路径兜底**：install.sh / 开机 boot / v4+v6 enable 都幂等补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖
+
+**v1.9.5（2026-12-01）**
 
 - **端口转发/防火墙规则全字段后端校验**：外部端口、内部端口、协议、IP 版本、目标地址、动作、区域名逐项校验；坏值不再能写进 `firewall` 配置（此前一个垃圾端口就能让 `fw4 reload` 整体失败，连带之后所有防火墙改动一起丢）
 - **编辑 v6 转发时清理旧跟踪锚点**：改端口/协议或改成字面 IPv6 后，旧锚点不再残留（残留会被 5 分钟一次的同步任务把 `dest_ip` 改回锚点值，静默覆盖用户设定）
@@ -13182,11 +13269,6 @@ IPv4（每行一个 CIDR）：
 
 - **修复 WAN 页签空高框/依赖隐藏失效**：固件 istorenas 主题不引入 ui.js 致 Lua CBI widget 不渲染（固件级缺陷）；新增 cbi_ui_fix.htm 补载 ui.js/cbi.js，上网设置页与静态 IP 页均注入
 - **卸载/备份补全**：备份/恢复纳入白名单列表；恢复后 network reload + DoH 收敛；卸载 full 清插件生成的 https-dns-proxy 配置；restore/delete 兼容整路径；同秒备份防覆盖。真机卸载→重装→恢复闭环实测通过
-
-**v1.9.2（2026-12-01）**
-
-- **修复提交误报「3 项设置无法保存：没有可删除的相关项目」**：CBI 默认 rmempty=true 会对不存 UCI 的状态灯/按钮选项执行 delete 失败；4 个展示/按钮选项改 rmempty=false
-- **上网设置页改卡片式页签**：WAN 上网 / LAN 与 IPv6 / DNS 转发 / 加密 DNS / 操作与状态五页签（记忆选择），页签栏常驻「应用配置」；单 form 语义不变，页面不再一屏拉到底
 
 
 ## 许可证

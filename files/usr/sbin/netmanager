@@ -12,7 +12,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.5"
+PLUGIN_VERSION="1.9.6"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -3872,6 +3872,7 @@ cmd_china_enable() {
         exit 1
     fi
     china_cron_install
+    selfheal_cron_ensure
     /etc/init.d/netmanager-china enable 2>/dev/null
     info "中国IPv4访问限制已开启（仅中国大陆IPv4可访问已开放端口）"
 }
@@ -3912,6 +3913,72 @@ v6sync_cron_ensure() {
     write_log "INFO" "v6sync: 已补建 */10 兜底 cron"
 }
 
+# 【v1.9.6】订阅规则自愈兜底。
+# 背景：订阅规则只在内核 nft 内存里，重启即清空；开机重建（S99 自启 + WAN hotplug）
+# 若那一下没跑成（时序/后台任务竞争），此前没有高频补跑兜底，会一直瘫到手动启用
+# 或每周更新 cron 才恢复（真机实测曾瘫约 15 小时）。
+# 铁律：开关实时读 uci，开关=0 一律不动（哪怕规则缺失），保证随时关得掉；
+# 只重建开关=1 的那一族，关掉的族绝不碰。
+# 纯判定函数（供 tests/shell-unit.sh 单测）：参数 e4 e6 up4 up6 → 输出 "need4 need6"
+selfheal_decide() {
+    local n4=0 n6=0
+    [ "$1" = "1" ] && [ "$3" = "0" ] && n4=1
+    [ "$2" = "1" ] && [ "$4" = "0" ] && n6=1
+    echo "$n4 $n6"
+}
+
+# 自愈兜底 cron 补建 + 迁移清理 v1.9.5 时期的设备侧临时兜底（幂等）。
+# cron 行尾标记含 "netmanager china_filter"：卸载按此前缀统一清理；
+# 不含 "china_filter update"，disable 的 china_cron_remove 不会误删它。
+selfheal_cron_ensure() {
+    local cr="/etc/crontabs/root"
+    mkdir -p /etc/crontabs 2>/dev/null
+    [ -f "$cr" ] || touch "$cr"
+    # 迁移：移除临时 selfheal.sh 的 cron 行（被内置 china_selfheal 取代）
+    if grep -qF 'netmanager/selfheal.sh' "$cr" 2>/dev/null; then
+        local tmp=$(nm_mktemp)
+        if [ -n "$tmp" ]; then
+            grep -vF 'netmanager/selfheal.sh' "$cr" > "$tmp" 2>/dev/null
+            cat "$tmp" > "$cr"
+            rm -f "$tmp"
+            /etc/init.d/cron reload 2>/dev/null
+            write_log "INFO" "selfheal: 已移除设备侧临时兜底 cron（被内置取代）"
+        fi
+    fi
+    # 迁移：临时脚本按内容标记识别后删除，避免误删同名用户文件
+    if [ -f /etc/netmanager/selfheal.sh ] && grep -q '订阅规则自愈兜底' /etc/netmanager/selfheal.sh 2>/dev/null; then
+        rm -f /etc/netmanager/selfheal.sh
+        write_log "INFO" "selfheal: 已移除设备侧临时兜底脚本"
+    fi
+    grep -qF 'netmanager china_selfheal' "$cr" 2>/dev/null && return 0
+    echo '*/10 * * * * /usr/sbin/netmanager china_selfheal >/dev/null 2>&1 # netmanager china_filter selfheal' >> "$cr"
+    /etc/init.d/cron reload 2>/dev/null
+    write_log "INFO" "selfheal: 已补建 */10 订阅自愈兜底 cron"
+}
+
+cmd_china_selfheal() {
+    load_config
+    selfheal_cron_ensure
+    local e4=$(china_get_enable) e6=$(china6_get_enable)
+    local up4=0 up6=0
+    nft list chain inet netmanager china_forward 2>/dev/null | grep -q 'china_v4' && up4=1
+    nft list chain inet netmanager6 china6_forward 2>/dev/null | grep -q 'china_v6' && up6=1
+    local need=$(selfheal_decide "$e4" "$e6" "$up4" "$up6")
+    local need4=${need%% *} need6=${need##* }
+    [ "$need4" = "0" ] && [ "$need6" = "0" ] && return 0
+    # syslog 留痕（不受 log_enable 开关限制）：兜底一旦动作，即说明开机重建曾失败
+    logger -t netmanager-selfheal -p daemon.warn "订阅开关开但规则缺失，自动重建: v4=$e4 v6=$e6 need4=$need4 need6=$need6"
+    write_log "WARN" "selfheal: 订阅开关开但规则缺失，自动重建 (v4=$e4 v6=$e6 need4=$need4 need6=$need6)"
+    if [ "$need4" = "1" ]; then
+        # v4 缺失：boot 会按各自开关重建 v4/v6/黑名单/白名单
+        cmd_china_boot
+    elif [ "$need6" = "1" ]; then
+        # 仅 v6 缺失：只重建 v6，不打扰健康的 v4
+        cmd_china6_boot
+    fi
+    return 0
+}
+
 cmd_china_boot() {
     load_config
     # IPv4 白名单
@@ -3944,6 +4011,8 @@ cmd_china_boot() {
     fi
     # v1.8.14：开机补建 */10 兜底 cron
     v6sync_cron_ensure
+    # v1.9.6：开机补建订阅自愈兜底 cron（含设备侧临时兜底迁移）
+    selfheal_cron_ensure
     return 0
 }
 
@@ -4406,6 +4475,7 @@ cmd_china6_enable() {
         exit 1
     fi
     china6_cron_install
+    selfheal_cron_ensure
     /etc/init.d/netmanager-china enable 2>/dev/null
     info "中国IPv6访问限制已开启（仅中国大陆IPv6可访问已开放端口）"
 }
@@ -5324,6 +5394,7 @@ usage() {
     echo "在线更新: update_check | update_apply | set_update_mirror <url|''>"
     echo "中国IPv4过滤: china_filter status | enable | disable | update | set_url <url> | set_cron <expr> | allow_wan on|off"
     echo "中国IPv6过滤: china6_filter status | enable | disable | update | set_url <url> | set_cron <expr>"
+    echo "订阅自愈: china_selfheal   # 开关开但规则缺失→自动重建（*/10 cron 兜底；开关关则绝不重建）"
     echo "加密DNS: doh_status | doh_enable | doh_disable | doh_apply | doh_test | doh_watch   # WAN侧DoH可选能力"
     echo "手动黑名单: blacklist list | add <ip/cidr> | del <ip/cidr> | clear [v4|v6|all] | apply"
     echo "手动白名单: whitelist list | add <ip/cidr> | del <ip/cidr> | clear [v4|v6|all] | apply"
@@ -5375,6 +5446,7 @@ case "$1" in
     set_update_mirror)  shift; cmd_set_update_mirror "$@" ;;
     china_filter)       shift; cmd_china_filter "$@" ;;
     china6_filter)      shift; cmd_china6_filter "$@" ;;
+    china_selfheal)     cmd_china_selfheal ;;
     blacklist)          shift; cmd_blacklist "$@" ;;
     whitelist)          shift; cmd_whitelist "$@" ;;
     doh_status)         cmd_doh_status ;;
