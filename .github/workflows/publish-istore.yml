@@ -101,8 +101,9 @@ jobs:
             echo "::notice::未配置 ISTORE_TOKEN，将跳过自动提 PR"
           fi
 
+      # 仓库变量 ISTORE_AUTO_PR=off 时只构建产物、不提 PR（随时改回或删除变量即恢复）
       - name: 提交 PR 到 iStore（istore-repo + openwrt-app-meta）
-        if: steps.token.outputs.ok == '1' && inputs.dry_run != true
+        if: steps.token.outputs.ok == '1' && inputs.dry_run != true && vars.ISTORE_AUTO_PR != 'off'
         env:
           GH_TOKEN: ${{ secrets.ISTORE_TOKEN }}
         run: |
