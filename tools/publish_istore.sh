@@ -131,19 +131,48 @@ ensure_ref "$OWNER/istore-repo" "$BRANCH" "$COMMIT"
 IPK_PR=$(pr_open "$UP_REPO" "$BRANCH" "pending" \
     "add $PKG $VERSION-r$RELEASE" \
     "$(cat <<EOM
-自动提交：$PKG $VERSION-r$RELEASE
+## 新增应用：网络管理（$PKG）$VERSION-r$RELEASE
+
+**开源仓库**：https://github.com/District1655/luci-app-netmanager （MIT）
+**元数据 PR**：__META_PR__
+
+一站式网络管理插件（由 luci-app-fwmanager 防火墙管理 + luci-app-dnssettings 上网设置合并而来），一个菜单统一管理端口转发、防火墙、访问日志、中国大陆 IP 访问限制、上网方式与双栈 DNS、静态 IP 分配。
+
+### 功能说明
+
+- **系统概览**：防火墙状态、端口统计、网络信息、IPv6 状态（WAN 全局地址 / PD 委派前缀 / LAN 分发地址）、WAN·LAN 双栈 DNS 分开展示
+- **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP / UDP / 双协议、单端口与端口范围；「IPv6 端口放行（直连）」独立展示，自动配套规则随映射增删与前缀跟随
+- **防火墙规则管理**：自定义通信规则增删改 + 常用模板一键应用 + 源 IP / 目的 IP 粒度列
+- **SSH 登录日志**：成功 / 失败记录 + 失败 IP 排行 Top 10 + 自动刷新
+- **端口访问日志**：活跃连接、入站出站计数、拦截统计
+- **IP 过滤**：仅中国大陆 IPv4 / IPv6 访问限制（独立 nft 表 inet netmanager / netmanager6，fw4 reload 不影响，订阅自动更新 + 开机 / WAN 重连自愈）、手动黑名单、手动白名单、放行上级网关
+- **上网设置**：WAN 口上网方式（PPPoE / DHCP / 静态 IP）、LAN 口地址、IPv6 前缀请求与分发模式、WAN 上游 DNS 与 LAN 下发 DNS、dnsmasq 全局转发、WAN 侧加密 DNS（DoH，可自定义上游，全挂自动回退明文）、配置备份与应用
+- **静态 IP 分配**：基于 MAC 绑定 IPv4 / hostid / ip6 / DUID，支持在线客户端一键绑定解绑、冲突检测
+- **设置**：默认目标 IP、整插件配置备份恢复、插件在线更新、运行日志排错、一键卸载
+
+### 界面预览
+
+![界面预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
+
+> 演示图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+
+### 包说明
+
+- 包名：\`$PKG\`，版本 \`$VERSION-r$RELEASE\`，Architecture: all / arch:noarch（纯脚本 + LuCI 页面 + 默认配置，无架构相关二进制）
+- 已同时上传 ipk 与 apk：
+  - \`bin/packages/all/nas_luci/$(basename "$IPK")\`
+  - \`bin/apks/all/nas_luci/$(basename "${APK:-无}")\`
+- 依赖：libc, luci-base, luci-compat, libuci-lua, nftables-json, curl, ca-bundle, jsonfilter
+- 入口：/cgi-bin/luci/admin/netmanager
+- 适配：iStoreOS 25.12+（apk） / iStoreOS 24.10 及 OpenWrt 23.05+（opkg），fw4 + nftables，Lua LuCI
+
+### 提交检查
 
 * [x] 文件已经上传（ipk + apk）
 * [x] 目标分支为 pending
-* [x] 元数据仓库 PR 见 openwrt-app-meta 同名分支
+* [x] 元数据仓库 PR 已提交：__META_PR__
 
-| 项 | 值 |
-| --- | --- |
-| ipk | bin/packages/all/nas_luci/$(basename "$IPK") |
-| apk | bin/apks/all/nas_luci/$(basename "${APK:-无}") |
-| 依赖 | libc, luci-base, luci-compat, nftables-json, curl, ca-bundle, jsonfilter |
-
-由 https://github.com/District1655/luci-app-netmanager 的 Release 自动生成。
+由 https://github.com/District1655/luci-app-netmanager 的 Release v$VERSION 构建提交。
 EOM
 )")
 
@@ -173,7 +202,58 @@ ensure_ref "$OWNER/openwrt-app-meta" "$META_BRANCH" "$META_COMMIT"
 
 META_PR=$(pr_open "$UP_META" "$META_BRANCH" "main" \
     "app-meta-$PKG: $VERSION" \
-    "自动更新 $PKG 的软件中心元数据到 $VERSION（PKG_RELEASE=$RELEASE）。\n\n配套运行包 PR：$IPK_PR")
+    "$(cat <<EOM
+## 新增应用：网络管理（NetManager）$VERSION
+
+**开源仓库**：https://github.com/District1655/luci-app-netmanager （MIT）
+**运行包 PR**：$IPK_PR
+
+一站式网络管理插件（由 luci-app-fwmanager 防火墙管理 + luci-app-dnssettings 上网设置合并而来），一个菜单统一管理端口转发、防火墙、访问日志、中国大陆 IP 访问限制、上网方式与双栈 DNS、静态 IP 分配。
+
+### 功能简介
+
+- **系统概览**：防火墙状态、端口统计、网络信息、IPv6 状态（WAN 全局地址 / PD 委派前缀 / LAN 分发地址）、WAN·LAN 双栈 DNS 分开展示
+- **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP / UDP / 双协议、单端口与端口范围；「IPv6 端口放行（直连）」独立展示
+- **防火墙规则管理**：自定义通信规则增删改 + 常用模板一键应用 + 源 IP / 目的 IP 粒度列
+- **SSH 登录日志**：成功 / 失败记录 + 失败 IP 排行 Top 10 + 自动刷新
+- **端口访问日志**：活跃连接、入站出站计数、拦截统计
+- **IP 过滤**：仅中国大陆 IPv4 / IPv6 访问限制、手动黑名单、手动白名单、放行上级网关
+- **上网设置**：WAN 口上网方式（PPPoE / DHCP / 静态 IP）、LAN 口地址、IPv6 前缀与分发、双栈 DNS、dnsmasq 转发、加密 DNS（DoH）、配置备份与应用
+- **静态 IP 分配**：基于 MAC 绑定 IPv4 / hostid / ip6 / DUID，支持一键绑定解绑与冲突检测
+- **设置**：默认目标 IP、整插件配置备份恢复、插件在线更新、运行日志排错、一键卸载
+
+### 界面预览
+
+![界面预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
+
+> 演示图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+
+### 包信息
+
+- 主包：$PKG（版本 $VERSION-r$RELEASE）
+- 元数据包：app-meta-$PKG（本 PR，PKG_RELEASE=$RELEASE）
+- 入口：/cgi-bin/luci/admin/netmanager
+- 应用图标：logo.png（256×256）
+- 官网 / 教程：https://github.com/District1655/luci-app-netmanager
+- 适配：iStoreOS 25.12+（apk） / iStoreOS 24.10 及 OpenWrt 23.05+（opkg），fw4 + nftables
+
+### 兼容性
+
+已在 iStoreOS 24.10 / 25.12（x86_64）实机安装验证；纯脚本包，架构无关。
+EOM
+)")
+
+# 两个 PR 互相引用：元数据 PR 建好后，把运行包 PR 说明里的占位符替换成真实链接
+if [ "$DRY_RUN" != "1" ]; then
+    IPK_NUM=${IPK_PR##*/}
+    CUR_BODY=$(api GET "/repos/$UP_REPO/pulls/$IPK_NUM" | jq -r '.body // ""')
+    NEW_BODY=$(printf '%s' "$CUR_BODY" | sed "s|__META_PR__|$META_PR|g")
+    if [ "$NEW_BODY" != "$CUR_BODY" ]; then
+        api PATCH "/repos/$UP_REPO/pulls/$IPK_NUM" \
+            "$(jq -n --arg d "$NEW_BODY" '{body:$d}')" >/dev/null
+        say "==> 已把元数据 PR 链接回填到运行包 PR #$IPK_NUM"
+    fi
+fi
 
 say ""
 say "istore-repo PR:     $IPK_PR"
