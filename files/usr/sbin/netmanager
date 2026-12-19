@@ -12,7 +12,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.8"
+PLUGIN_VERSION="1.9.9"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -377,6 +377,25 @@ load_config() {
 }
 
 # ========== 1. 系统概览 ==========
+# 网口链路/速率辅助：供系统概览的「网口信息」使用
+net_if_link_state() {
+    local dev="$1" carrier oper
+    [ -z "$dev" ] && { echo "--"; return; }
+    carrier=$(cat "/sys/class/net/$dev/carrier" 2>/dev/null)
+    if [ -n "$carrier" ]; then
+        [ "$carrier" = "1" ] && echo "已连接" || echo "未连接"
+        return
+    fi
+    oper=$(cat "/sys/class/net/$dev/operstate" 2>/dev/null)
+    case "$oper" in up|unknown) echo "已连接" ;; *) echo "未连接" ;; esac
+}
+net_if_speed() {
+    local dev="$1" sp
+    [ -z "$dev" ] && { echo "--"; return; }
+    sp=$(cat "/sys/class/net/$dev/speed" 2>/dev/null)
+    case "$sp" in ''|*[!0-9]*|0) echo "--" ;; *) echo "${sp} Mbps" ;; esac
+}
+
 cmd_overview() {
     load_config
     echo "===NETMANAGER_OVERVIEW==="
@@ -430,6 +449,84 @@ cmd_overview() {
     lan_ip=$(uci get network.lan.ipaddr 2>/dev/null || echo "192.1.8.3.1")
     echo "LAN_IP=$lan_ip"
 
+    # 【v1.9.9】网口信息：WAN/LAN 逻辑接口、真实设备、MAC、上网方式与物理网口列表
+    local wan_ubus wan_proto_raw wan_proto_txt wan_up wan_l3 wan_base wan_mac wan_gw wan_device
+    local lan_ubus lan_l3 lan_if lan_mac lan_members lan_member_names m ltxt sp phy_rows role d name carr
+    wan_ubus=$(ubus call network.interface.wan status 2>/dev/null)
+    wan_proto_raw=$(uci -q get network.wan.proto 2>/dev/null)
+    wan_l3=$(echo "$wan_ubus" | jsonfilter -e '@.l3_device' 2>/dev/null)
+    wan_base=$(echo "$wan_ubus" | jsonfilter -e '@.device' 2>/dev/null)
+    wan_up=$(echo "$wan_ubus" | jsonfilter -e '@.up' 2>/dev/null)
+    wan_gw=$(echo "$wan_ubus" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null)
+    [ -z "$wan_base" ] && wan_base=$(uci -q get network.wan.device 2>/dev/null)
+    [ -z "$wan_base" ] && wan_base=$(uci -q get network.wan.ifname 2>/dev/null)
+    [ -z "$wan_gw" ] && wan_gw=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    case "$wan_proto_raw" in
+        pppoe) wan_proto_txt="PPPoE 拨号" ;;
+        dhcp) wan_proto_txt="DHCP 动态获取" ;;
+        static) wan_proto_txt="静态 IP" ;;
+        ''|none) wan_proto_txt="未配置" ;;
+        *) wan_proto_txt="$wan_proto_raw" ;;
+    esac
+    case "$wan_up" in
+        true|1) wan_proto_txt="${wan_proto_txt}（已连接）" ;;
+        false|0) wan_proto_txt="${wan_proto_txt}（未连接）" ;;
+    esac
+    [ -z "$wan_l3" ] && wan_l3="$wan_base"
+    wan_mac=""
+    for d in "$wan_l3" "$wan_base"; do
+        [ -z "$d" ] && continue
+        wan_mac=$(cat "/sys/class/net/$d/address" 2>/dev/null)
+        case "$wan_mac" in ''|00:00:00:00:00:00) wan_mac="" ;; *) break ;; esac
+    done
+    echo "WAN_PROTO=${wan_proto_txt:-未配置}"
+    echo "WAN_IFACE=wan → ${wan_l3:-N/A}"
+    echo "WAN_PHY=${wan_base:-N/A}"
+    echo "WAN_MAC=${wan_mac:-N/A}"
+    echo "WAN_GW=${wan_gw:-N/A}"
+
+    lan_ubus=$(ubus call network.interface.lan status 2>/dev/null)
+    lan_l3=$(echo "$lan_ubus" | jsonfilter -e '@.l3_device' 2>/dev/null)
+    lan_if="$lan_l3"
+    [ -z "$lan_if" ] && lan_if=$(uci -q get network.lan.device 2>/dev/null)
+    [ -z "$lan_if" ] && lan_if=$(uci -q get network.lan.ifname 2>/dev/null)
+    [ -z "$lan_if" ] && lan_if="br-lan"
+    lan_mac=$(cat "/sys/class/net/$lan_if/address" 2>/dev/null)
+    lan_members=""
+    lan_member_names=""
+    for m in /sys/class/net/$lan_if/brif/*; do
+        [ -e "$m" ] || continue
+        m="${m##*/}"
+        ltxt=$(net_if_link_state "$m")
+        [ -n "$lan_members" ] && lan_members="$lan_members、$m（$ltxt）" || lan_members="$m（$ltxt）"
+        lan_member_names="$lan_member_names $m"
+    done
+    if [ -z "$lan_members" ] && [ -e "/sys/class/net/$lan_if" ]; then
+        lan_members="$lan_if（$(net_if_link_state "$lan_if")）"
+        [ ! -e "/sys/class/net/$lan_if/brif" ] && lan_member_names=" $lan_if"
+    fi
+    [ -z "$lan_mac" ] && { for m in $lan_member_names; do lan_mac=$(cat "/sys/class/net/$m/address" 2>/dev/null); [ -n "$lan_mac" ] && break; done; }
+    echo "LAN_IFACE=lan → $lan_if"
+    echo "LAN_PORTS=${lan_members:-N/A}"
+    echo "LAN_MAC=${lan_mac:-N/A}"
+
+    # 物理网口清单：name|role|link|speed|mac（按 /sys/class/net/*/device 识别真实物理口）
+    phy_rows=""
+    for d in /sys/class/net/*; do
+        [ -d "$d" ] || continue
+        name="${d##*/}"
+        [ -e "$d/device" ] || continue
+        role="未使用"
+        [ "$name" = "$wan_base" ] && role="WAN"
+        case " $lan_member_names " in *" $name "*) role="LAN" ;; esac
+        carr=$(cat "$d/carrier" 2>/dev/null)
+        if [ "$carr" = "1" ]; then ltxt="已连接"; else ltxt="未连接"; fi
+        sp=$(net_if_speed "$name")
+        m=$(cat "$d/address" 2>/dev/null)
+        [ -n "$phy_rows" ] && phy_rows="$phy_rows;$name|$role|$ltxt|$sp|$m" || phy_rows="$name|$role|$ltxt|$sp|$m"
+    done
+    echo "PHY_PORTS=$phy_rows"
+
     # 运行时间（从/proc/uptime计算）
     uptime_sec=$(cat /proc/uptime 2>/dev/null | awk '{print int($1)}')
     up_days=$((uptime_sec / 86400))
@@ -465,13 +562,13 @@ cmd_overview() {
     # dropbear失败: "Bad password attempt" / "Exit before auth" / "auth failed" / "invalid user"
     ssh_fail=0
     if command -v logread >/dev/null 2>&1; then
-        ssh_fail=$(logread 2>/dev/null | grep -iE "dropbear|sshd" | grep -ciE "bad password|exit before auth|auth fail|invalid user|password auth fail|connection closed.*auth" 2>/dev/null)
+        ssh_fail=$(logread 2>/dev/null | grep -iE "dropbear|sshd" | grep -ciE "bad password|bad login|invalid user|auth fail|password auth fail|nonexistent user" 2>/dev/null)
     fi
     # 备用：从系统日志文件读取
     if [ "$ssh_fail" -eq 0 ] 2>/dev/null; then
         for logf in /var/log/messages /tmp/log/messages /var/log/syslog; do
             [ -f "$logf" ] && {
-                f=$(grep -iE "dropbear|sshd" "$logf" 2>/dev/null | grep -ciE "bad password|exit before auth|auth fail|invalid user|password auth fail" 2>/dev/null)
+                f=$(grep -iE "dropbear|sshd" "$logf" 2>/dev/null | grep -ciE "bad password|bad login|invalid user|auth fail|password auth fail|nonexistent user" 2>/dev/null)
                 [ -n "$f" ] && [ "$f" -gt 0 ] 2>/dev/null && ssh_fail=$f && break
             }
         done
@@ -617,33 +714,13 @@ cmd_port_list() {
     }
     nft_cache=$(get_nft_dstnat)
     
-    # 从 fw4 表缓存里统计某个外部端口的命中数（DNAT 规则上的计数器）
-    # $1=外部端口 $2=family（ipv4/ipv6） $3=协议（tcp/udp/tcp udp）
-    # 同端口可能对应多条 nft 规则（tcp+udp、多目标），这里求和
-    get_port_pkts() {
-        local dport="$1" fam="$2" proto="$3" pf lines sum
-        [ -z "$dport" ] && { echo 0; return; }
-        case "$proto" in
-            *tcp*udp*|*udp*tcp*) pf='(tcp|udp)' ;;
-            udp*) pf='udp' ;;
-            tcp*) pf='tcp' ;;
-            *) pf='(tcp|udp|icmp|icmpv6|sctp)' ;;
-        esac
-        if [ "$fam" = "ipv6" ]; then
-            lines=$(echo "$nft_cache" | grep -E 'dnat ip6')
-        else
-            lines=$(echo "$nft_cache" | grep -E 'dnat ip (to )?[0-9]')
-        fi
-        sum=$(echo "$lines" | grep -E "${pf}[[:space:]]+dport[[:space:]]+${dport}[[:space:]]" \
-            | grep -o 'packets [0-9]*' | awk '{s += $2} END {print s + 0}')
-        [ -n "$sum" ] && echo "$sum" || echo 0
-    }
-    
-    # 按 fw4 规则名（comment "!fw4: <name>"）统计命中数：IPv6 直连放行规则用这个口径
-    get_rule_pkts() {
+    # 按 fw4 规则名（comment "!fw4: <name>"）精确统计命中数：
+    # 兼容 IPv4/IPv6、端口范围、TCP+UDP 以及 IPv6 直连放行规则；
+    # 精确到结尾引号，避免把同名反射规则 "... (reflection)" 的计数算进来。
+    get_named_pkts() {
         local name="$1"
         [ -z "$name" ] && { echo 0; return; }
-        echo "$nft_cache" | grep -F "!fw4: $name" \
+        echo "$nft_cache" | grep -F "!fw4: ${name}\"" \
             | grep -o 'packets [0-9]*' | awk '{s += $2} END {print s + 0}'
     }
     
@@ -710,7 +787,7 @@ cmd_port_list() {
     while IFS='|' read -r idx name proto sp dip dp en; do
         [ -z "$name" ] && continue
         pkts="0"
-        [ -n "$sp" ] && pkts=$(get_port_pkts "$sp" ipv4 "$proto")
+        [ -n "$sp" ] && pkts=$(get_named_pkts "$name")
         echo "$idx|$name|$proto|$sp|$dip|$dp|$en|$pkts"
     done < "$pv4f"
     rm -f "$pv4f"
@@ -765,8 +842,8 @@ cmd_port_list() {
 
     while IFS='|' read -r idx name proto dp en dip; do
         [ -z "$name" ] && continue
-        # v1.8.19：IPv6 直连放行规则按 fw4 规则名取计数器（之前拿 dstnat 端口匹配，恒为 0）
-        pkts=$(get_rule_pkts "Allow-IPv6-${dp}-${proto}")
+        # v1.9.9：按规则名精确取计数器，自定义规则名同样能显示命中数
+        pkts=$(get_named_pkts "$name")
         anchor=$(echo "$track_data" | awk -v P="$dp" -v R="$proto" '
             /\.port=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_p=v }
             /\.proto=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_r=v }
@@ -823,7 +900,7 @@ cmd_port_list() {
 
     while IFS='|' read -r idx name proto sp dip dp en; do
         [ -z "$name" ] && continue
-        pkts=$(get_port_pkts "$sp" ipv6 "$proto")
+        pkts=$(get_named_pkts "$name")
         anchor=$(echo "$track_data" | awk -v P="$sp" -v R="$proto" '
             /\.port=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_p=v }
             /\.proto=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_r=v }
@@ -2098,6 +2175,27 @@ cmd_rule_del() {
 }
 
 # ========== 8. SSH登录日志（适配dropbear + BusyBox） ==========
+# 从 dropbear 日志行提取来源 IP：兼容 from 1.2.3.4:port 与 from <1.2.3.4:port> / IPv6
+ssh_extract_ip() {
+    local line="$1" ip=""
+    ip=$(echo "$line" | sed -n 's/.*from <\([^>]*\)>.*/\1/p')
+    if [ -n "$ip" ]; then
+        ip="${ip%:*}"
+        ip="${ip#\[}"
+        ip="${ip%\]}"
+    else
+        ip=$(echo "$line" | sed -n 's/.*from \([^ ]*\):.*/\1/p')
+    fi
+    [ -n "$ip" ] && echo "$ip" || echo "unknown"
+}
+
+# 真实认证失败行：排除 "Exit before auth ... 0 fails" 这类正常探测/断开噪声，
+# 也避免 "Bad password attempt" 与退出汇总行被重复计数。
+ssh_is_fail_line() {
+    local line="$1"
+    echo "$line" | grep -qiE 'bad password|bad login|invalid user|auth fail|password auth fail|nonexistent user'
+}
+
 cmd_ssh_log() {
     limit="${1:-50}"
     # 【v1.9.5】limit 必须是纯数字，否则 tail/head 可能被当成非法参数（甚至变成文件名/选项）
@@ -2119,38 +2217,37 @@ cmd_ssh_log() {
         # 用户名: for 'root' -> 提取引号内
         user=$(echo "$line" | sed -n "s/.*for '\([^']*\)'.*/\1/p")
         [ -z "$user" ] && user="root"
-        # IP: from 192.168.31.100:52341 -> 提取from后面的IP
-        ip=$(echo "$line" | sed -n 's/.*from \([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip=$(echo "$line" | sed -n 's/.*from <\([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip="unknown"
+        ip=$(ssh_extract_ip "$line")
         echo "$log_time|$user|$ip|success"
     done
 
     # 失败登录
     echo "---FAILED---"
-    logread 2>/dev/null | grep -i "dropbear" | grep -i "bad password\|invalid user\|exit before auth\|auth fail" | tail -n "$limit" | while read -r line; do
+    logread 2>/dev/null | grep -i "dropbear" | tail -n 500 | while read -r line; do
+        ssh_is_fail_line "$line" || continue
         log_time=$(echo "$line" | sed -n 's/^\([A-Z][a-z][a-z] [A-Z][a-z][a-z] [0-9]* [0-9:]*\).*/\1/p')
         [ -z "$log_time" ] && log_time=$(echo "$line" | awk '{print $1" "$2" "$3" "$4}')
         user=$(echo "$line" | sed -n "s/.*for '\([^']*\)'.*/\1/p")
         [ -z "$user" ] && user="unknown"
-        ip=$(echo "$line" | sed -n 's/.*from \([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip=$(echo "$line" | sed -n 's/.*from <\([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip="unknown"
+        ip=$(ssh_extract_ip "$line")
         if echo "$line" | grep -qi "bad password"; then
             reason="密码错误"
-        elif echo "$line" | grep -qi "invalid user"; then
+        elif echo "$line" | grep -qiE "invalid user|bad login|nonexistent user"; then
             reason="无效用户"
-        elif echo "$line" | grep -qi "exit before auth"; then
-            reason="未认证断开"
         else
             reason="认证失败"
         fi
         echo "$log_time|$user|$ip|$reason"
-    done
+    done | tail -n "$limit"
 
-    # 失败IP统计
+    # 失败IP统计（按真实认证失败次数排序）
     echo "---STATS---"
-    logread 2>/dev/null | grep -i "dropbear" | grep -i "bad password\|invalid user\|exit before auth" | sed -n 's/.*from \([0-9.]*\):.*/\1/p' | sort | uniq -c | sort -rn | head -10 | while read -r count ip; do
+    logread 2>/dev/null | grep -i "dropbear" | tail -n 500 | while read -r line; do
+        ssh_is_fail_line "$line" || continue
+        ip=$(ssh_extract_ip "$line")
+        [ "$ip" = "unknown" ] && continue
+        echo "$ip"
+    done | sort | uniq -c | sort -rn | head -10 | while read -r count ip; do
         echo "$ip|$count"
     done
 

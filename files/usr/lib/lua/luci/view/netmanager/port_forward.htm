@@ -1,5 +1,12 @@
 <%+header%>
 <%+netmanager/common_head%>
+<style>
+.nm-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.nm-table-wrap .netmanager-table { min-width: max-content; }
+.nm-table-wrap .netmanager-table th,
+.nm-table-wrap .netmanager-table td { white-space: nowrap; }
+.nm-table-wrap .netmanager-table td button { margin: 0 2px 0 0; }
+</style>
 <div class="netmanager-container">
     <div class="netmanager-header">
         <h1>网络管理</h1>
@@ -8,6 +15,7 @@
     <%+netmanager/nav%>
     <div class="netmanager-content">
         <h2>端口转发管理</h2>
+        <div class="text-muted" style="margin:-8px 0 12px;">命中数和规则列表每 5 秒自动刷新。</div>
         <!-- 添加表单 -->
         <div class="netmanager-form" id="add_form">
             <div style="margin-bottom:8px;"><b>添加端口转发</b></div>
@@ -65,10 +73,12 @@
             <input type="hidden" id="edit_old_ipver">
         </div>
         <h3>IPv4 端口转发 (DNAT)</h3>
+        <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv4_table">
             <thead><tr><th>名称</th><th>协议</th><th>外部端口</th><th>目标地址</th><th>命中数</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr><td colspan="7" class="empty-state">—</td></tr></tbody>
         </table>
+        </div>
         <h3>IPv6 端口映射 (DNAT)</h3>
         <div class="text-muted" style="margin-bottom:6px;">
             与 IPv4 对称：外部端口映射到内网主机的 IPv6 地址（ipv6:port）。目标填 IPv4 时自动解析该主机当前公网 IPv6，
@@ -77,20 +87,24 @@
             带端口翻译的映射（外部≠内部，如 666→555）由 DNAT 自动放行（ct status dnat accept），不会在下方生成放行规则，属正常现象。
             <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
         </div>
+        <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv6dnat_table">
             <thead><tr><th>名称</th><th>协议</th><th>外部端口</th><th>目标地址</th><th>跟踪锚点</th><th>命中数</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr><td colspan="8" class="empty-state">—</td></tr></tbody>
         </table>
+        </div>
         <h3>IPv6 端口放行（直连）</h3>
         <div class="text-muted" style="margin-bottom:6px;">
             转发是转发，放行是放行：上表 DNAT 管「连路由器 WAN 地址」的翻译路径；本表放行规则管「域名直连内网主机 GUA」
             的路径（无翻译端口时 DNAT 为空操作、不打 ct 标记，必须靠放行规则）。目的IP 锁定单台主机，非整段放行。
             「自动配套」规则随 IPv6 映射自动增删；禁用只断直连路径，不影响转发。
         </div>
+        <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv6allow_table">
             <thead><tr><th>名称</th><th>协议</th><th>放行端口</th><th>目的IP</th><th>来源</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr><td colspan="7" class="empty-state">—</td></tr></tbody>
         </table>
+        </div>
         <div id="action_result" class="netmanager-result"></div>
     </div>
     <div class="footer-sign">网络管理插件 v<%+netmanager/ver%></div>
@@ -233,7 +247,14 @@ function aggregatePortRows(rows, isV6) {
     result.sort((a, b) => (a.order || 0) - (b.order || 0));
     return result;
 }
+let portListLoading = false;
+function renderTbody(selector, html) {
+    const el = document.querySelector(selector);
+    if (el && el.innerHTML !== html) el.innerHTML = html;
+}
 function loadPortList() {
+    if (portListLoading) return;
+    portListLoading = true;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=port_list'})
     .then(r => r.text()).then(data => {
         const sections = data.split('---');
@@ -293,11 +314,18 @@ function loadPortList() {
                 : '<span class="text-muted">未跟踪</span>';
             ipv6dHtml += `<tr><td>${escapeHtml(r.name)}</td><td>${protoBadgeHtml(r.proto)}</td><td><b>${escapeHtml(r.sp)}</b></td><td>${dipCell}</td><td>${anchorCell}</td><td>${escapeHtml(r.pkts)}</td><td>${status}</td><td><button class="btn btn-success btn-sm" onclick="trackV6(${rowId})">跟踪</button> <button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
         });
-        document.querySelector('#ipv4_table tbody').innerHTML = ipv4Html || '<tr><td colspan="7" class="empty-state">暂无规则</td></tr>';
-        document.querySelector('#ipv6dnat_table tbody').innerHTML = ipv6dHtml || '<tr><td colspan="8" class="empty-state">暂无规则</td></tr>';
-        document.querySelector('#ipv6allow_table tbody').innerHTML = ipv6aHtml || '<tr><td colspan="7" class="empty-state">暂无放行规则</td></tr>';
+        renderTbody('#ipv4_table tbody', ipv4Html || '<tr><td colspan="7" class="empty-state">暂无规则</td></tr>');
+        renderTbody('#ipv6dnat_table tbody', ipv6dHtml || '<tr><td colspan="8" class="empty-state">暂无规则</td></tr>');
+        renderTbody('#ipv6allow_table tbody', ipv6aHtml || '<tr><td colspan="7" class="empty-state">暂无放行规则</td></tr>');
+        portListLoading = false;
+    }).catch(e => {
+        portListLoading = false;
     });
 }
+// 命中数实时刷新（5 秒；页面隐藏时暂停请求）
+setInterval(function () {
+    if (!document.hidden) loadPortList();
+}, 5000);
 // v1.8.13：IPv6 端口放行区 启用/禁用 与 删除（仅自定义规则可删）
 function toggleAllow(rowId) {
     const r = window.ALLOW_ROWS && window.ALLOW_ROWS[rowId];

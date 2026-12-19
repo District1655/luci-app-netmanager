@@ -7,6 +7,16 @@
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.9.9 (2026-12-19)
+
+> 主题：系统概览按接口重新整合（WAN/LAN/物理网口），补齐命中数自动刷新与精准统计，修复 SSH 失败排行榜解析，并更新界面预览图。
+
+- **系统概览按接口分类**：顶部状态卡片保留，下面拆成 WAN 接口 / LAN 接口两张卡片（上网方式、逻辑接口、物理网口、MAC、IPv4/IPv6、网关、IPv6 出口与默认路由、PD 前缀、WAN 上游与 LAN 下发双栈 DNS）；新增物理网口表（网口名 / 角色 WAN·LAN·未使用 / 链路状态 / 速率 / MAC）与系统信息区（运行时间、负载、默认转发目标）；桌面端双列、窄屏自动堆叠。
+- **端口转发命中数与排版修复**：表格强制单行不折行（宽屏自适应、窄屏横向滚动），操作按钮不再被挤成两行；后端命中数改为按 fw4 规则名（`comment "!fw4: <name>"`）精确统计，兼容端口范围、TCP+UDP、IPv6 DNAT 与 IPv6 直连放行规则，并排除 `(reflection)` 反射规则；列表与命中数每 5 秒自动刷新（页面隐藏时暂停）。
+- **修复 SSH 登录日志失败排行榜**：dropbear 日志实际为 `from <IP:port>`，旧解析只认 `from IP:port` 导致排行统计恒为空；统一兼容 `from IP:port`、`from <IP:port>` 与 IPv6，过滤 `Exit before auth ... 0 fails` 正常探测/断开噪声，只统计 `Bad password attempt` / `Bad login attempt` / `invalid user` 等真实认证失败，并修复无效用户识别。
+- **文档与预览**：README 界面预览更新为新版系统概览与端口转发示例图（`docs/images/preview-overview.png`、`preview-port-forward.png`），示例数据均为文档专用地址段；功能说明与最近更新日志同步。
+- **验证**：路由器 `tests/shell-unit.sh` **70/70 全部通过**；模拟 dropbear 日志验证失败列表与 Top 10 排行输出正确；端口列表按规则名取计数器与实际 nft 计数一致；离线渲染预览图与真实视图模板一致；最终仓库文件与路由器部署文件 md5 一致。
+
 ### v1.9.8 (2026-12-19)
 
 > 主题：范围端口转发在插件里合并成一条逻辑规则显示与管理，底层仍逐端口一一对应；完善范围映射校验与范围级编辑/删除/跟踪。
@@ -26,13 +36,3 @@
 - **存量规则自愈迁移**：新增 `nm_migrate_range_forwards`（`port_list` / `port_add` / `port_edit` / `port_sync_v6` 触发，cron 每 10 分钟兜底），自动拆分旧的「范围→范围」redirect，并迁移 v6track 锚点、清理旧 `Allow-IPv6-<范围>` 残留。
 - **澄清 666→555 在「IPv6 端口放行」列表没有条目**：带端口翻译的映射（外部≠内部）由 fw4 内建 `ct status dnat accept` 自动放行（隔离 netns 实测通过），不会在直连放行区生成配套规则，属正常现象；端口转发页已补充文案说明。
 - **测试**：`tests/shell-unit.sh` 新增 `nm_port_plan` 6 项用例；模拟 UCI 全链路验证迁移 / 新增 / 编辑 / 非法输入不改配置；路由器部署后核对 fw4 / nft 规则与存量条目迁移结果。
-
-### v1.9.6 (2026-12-06)
-
-> 主题：修复「重启后订阅不自动恢复、一直瘫到手动启用」——给订阅规则加高频自愈兜底，且严格跟随开关、保证随时关得掉。
-
-- **订阅规则自愈兜底（新增 `china_selfheal`）**：订阅规则只在内核 nft 内存里，重启即清空，靠开机重建（S99 自启 + WAN hotplug）恢复；那一下若没跑成，此前没有高频补跑兜底，会一直瘫到手动启用或每周更新 cron（真机实测一次重启后瘫约 15 小时）。新增 `*/10` cron：发现「开关=1 但对应规则链缺失」自动重建；动作写 syslog（`netmanager-selfheal`，不受 `log_enable` 限制），兜底一旦动作即说明开机重建曾失败，可追溯。
-- **严格跟随开关，保证关得掉**：判定实时读 uci 开关，与「关闭」流程天然互斥——开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族，关掉的族绝不碰。判定抽成纯函数 `selfheal_decide`，9 个单测覆盖 开/关 × 在/缺 全矩阵（关键用例：关+缺失→绝不重建；只关 v4 留 v6→只补 v6）。
-- **设备侧临时兜底自动迁移**：v1.9.5 时期曾在真机手工挂过临时 `selfheal.sh` + cron；本版自动识别并清理（脚本按内容标记识别，防误删同名用户文件），换成内置实现。cron 行尾标记含 `netmanager china_filter` 但不含 `china_filter update`：卸载按前缀统一清理、disable 的 `china_cron_remove` 不会误删——两种行为均有单测守护。
-- **全路径幂等补建**：install.sh、`china_filter boot`、v4/v6 enable 均补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖。仅 v6 缺失时只调 `china6_filter boot`，不打扰健康的 v4。
-- **真机验证（iStoreOS 25.12 x86_64）**：base64 无损部署，md5 与仓库一致；`sh -n` 通过；后端单测 **52/52**（9 条自愈判定矩阵 + 2 条 cron 标记兼容 + 2 条 uci 节路径防回归 + 原有 39）、前端回归 **13 项 FAILS=0**、模板冒烟通过。迁移实测：临时 `selfheal.sh` 与其 cron 被自动清除、内置 `*/10 china_selfheal` cron 就位（恰 1 条）；健康态空跑 rc=0 无误动作、无 syslog 误报；开关 1/1、v4/v6 规则链 1/1、`/etc/config/firewall` md5 不变、8 个 v6track 锚点、4 张 nft 表均与部署前一致。

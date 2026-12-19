@@ -8,7 +8,7 @@
 ### 5.1 files/usr/sbin/netmanager
 
 - **用途**：后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载）
-- **规模**：5713 行
+- **规模**：5810 行
 - **维护要点**：单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1
 
 ```bash
@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.8"
+PLUGIN_VERSION="1.9.9"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -391,6 +391,25 @@ load_config() {
 }
 
 # ========== 1. 系统概览 ==========
+# 网口链路/速率辅助：供系统概览的「网口信息」使用
+net_if_link_state() {
+    local dev="$1" carrier oper
+    [ -z "$dev" ] && { echo "--"; return; }
+    carrier=$(cat "/sys/class/net/$dev/carrier" 2>/dev/null)
+    if [ -n "$carrier" ]; then
+        [ "$carrier" = "1" ] && echo "已连接" || echo "未连接"
+        return
+    fi
+    oper=$(cat "/sys/class/net/$dev/operstate" 2>/dev/null)
+    case "$oper" in up|unknown) echo "已连接" ;; *) echo "未连接" ;; esac
+}
+net_if_speed() {
+    local dev="$1" sp
+    [ -z "$dev" ] && { echo "--"; return; }
+    sp=$(cat "/sys/class/net/$dev/speed" 2>/dev/null)
+    case "$sp" in ''|*[!0-9]*|0) echo "--" ;; *) echo "${sp} Mbps" ;; esac
+}
+
 cmd_overview() {
     load_config
     echo "===NETMANAGER_OVERVIEW==="
@@ -444,6 +463,84 @@ cmd_overview() {
     lan_ip=$(uci get network.lan.ipaddr 2>/dev/null || echo "192.1.8.3.1")
     echo "LAN_IP=$lan_ip"
 
+    # 【v1.9.9】网口信息：WAN/LAN 逻辑接口、真实设备、MAC、上网方式与物理网口列表
+    local wan_ubus wan_proto_raw wan_proto_txt wan_up wan_l3 wan_base wan_mac wan_gw wan_device
+    local lan_ubus lan_l3 lan_if lan_mac lan_members lan_member_names m ltxt sp phy_rows role d name carr
+    wan_ubus=$(ubus call network.interface.wan status 2>/dev/null)
+    wan_proto_raw=$(uci -q get network.wan.proto 2>/dev/null)
+    wan_l3=$(echo "$wan_ubus" | jsonfilter -e '@.l3_device' 2>/dev/null)
+    wan_base=$(echo "$wan_ubus" | jsonfilter -e '@.device' 2>/dev/null)
+    wan_up=$(echo "$wan_ubus" | jsonfilter -e '@.up' 2>/dev/null)
+    wan_gw=$(echo "$wan_ubus" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null)
+    [ -z "$wan_base" ] && wan_base=$(uci -q get network.wan.device 2>/dev/null)
+    [ -z "$wan_base" ] && wan_base=$(uci -q get network.wan.ifname 2>/dev/null)
+    [ -z "$wan_gw" ] && wan_gw=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    case "$wan_proto_raw" in
+        pppoe) wan_proto_txt="PPPoE 拨号" ;;
+        dhcp) wan_proto_txt="DHCP 动态获取" ;;
+        static) wan_proto_txt="静态 IP" ;;
+        ''|none) wan_proto_txt="未配置" ;;
+        *) wan_proto_txt="$wan_proto_raw" ;;
+    esac
+    case "$wan_up" in
+        true|1) wan_proto_txt="${wan_proto_txt}（已连接）" ;;
+        false|0) wan_proto_txt="${wan_proto_txt}（未连接）" ;;
+    esac
+    [ -z "$wan_l3" ] && wan_l3="$wan_base"
+    wan_mac=""
+    for d in "$wan_l3" "$wan_base"; do
+        [ -z "$d" ] && continue
+        wan_mac=$(cat "/sys/class/net/$d/address" 2>/dev/null)
+        case "$wan_mac" in ''|00:00:00:00:00:00) wan_mac="" ;; *) break ;; esac
+    done
+    echo "WAN_PROTO=${wan_proto_txt:-未配置}"
+    echo "WAN_IFACE=wan → ${wan_l3:-N/A}"
+    echo "WAN_PHY=${wan_base:-N/A}"
+    echo "WAN_MAC=${wan_mac:-N/A}"
+    echo "WAN_GW=${wan_gw:-N/A}"
+
+    lan_ubus=$(ubus call network.interface.lan status 2>/dev/null)
+    lan_l3=$(echo "$lan_ubus" | jsonfilter -e '@.l3_device' 2>/dev/null)
+    lan_if="$lan_l3"
+    [ -z "$lan_if" ] && lan_if=$(uci -q get network.lan.device 2>/dev/null)
+    [ -z "$lan_if" ] && lan_if=$(uci -q get network.lan.ifname 2>/dev/null)
+    [ -z "$lan_if" ] && lan_if="br-lan"
+    lan_mac=$(cat "/sys/class/net/$lan_if/address" 2>/dev/null)
+    lan_members=""
+    lan_member_names=""
+    for m in /sys/class/net/$lan_if/brif/*; do
+        [ -e "$m" ] || continue
+        m="${m##*/}"
+        ltxt=$(net_if_link_state "$m")
+        [ -n "$lan_members" ] && lan_members="$lan_members、$m（$ltxt）" || lan_members="$m（$ltxt）"
+        lan_member_names="$lan_member_names $m"
+    done
+    if [ -z "$lan_members" ] && [ -e "/sys/class/net/$lan_if" ]; then
+        lan_members="$lan_if（$(net_if_link_state "$lan_if")）"
+        [ ! -e "/sys/class/net/$lan_if/brif" ] && lan_member_names=" $lan_if"
+    fi
+    [ -z "$lan_mac" ] && { for m in $lan_member_names; do lan_mac=$(cat "/sys/class/net/$m/address" 2>/dev/null); [ -n "$lan_mac" ] && break; done; }
+    echo "LAN_IFACE=lan → $lan_if"
+    echo "LAN_PORTS=${lan_members:-N/A}"
+    echo "LAN_MAC=${lan_mac:-N/A}"
+
+    # 物理网口清单：name|role|link|speed|mac（按 /sys/class/net/*/device 识别真实物理口）
+    phy_rows=""
+    for d in /sys/class/net/*; do
+        [ -d "$d" ] || continue
+        name="${d##*/}"
+        [ -e "$d/device" ] || continue
+        role="未使用"
+        [ "$name" = "$wan_base" ] && role="WAN"
+        case " $lan_member_names " in *" $name "*) role="LAN" ;; esac
+        carr=$(cat "$d/carrier" 2>/dev/null)
+        if [ "$carr" = "1" ]; then ltxt="已连接"; else ltxt="未连接"; fi
+        sp=$(net_if_speed "$name")
+        m=$(cat "$d/address" 2>/dev/null)
+        [ -n "$phy_rows" ] && phy_rows="$phy_rows;$name|$role|$ltxt|$sp|$m" || phy_rows="$name|$role|$ltxt|$sp|$m"
+    done
+    echo "PHY_PORTS=$phy_rows"
+
     # 运行时间（从/proc/uptime计算）
     uptime_sec=$(cat /proc/uptime 2>/dev/null | awk '{print int($1)}')
     up_days=$((uptime_sec / 86400))
@@ -479,13 +576,13 @@ cmd_overview() {
     # dropbear失败: "Bad password attempt" / "Exit before auth" / "auth failed" / "invalid user"
     ssh_fail=0
     if command -v logread >/dev/null 2>&1; then
-        ssh_fail=$(logread 2>/dev/null | grep -iE "dropbear|sshd" | grep -ciE "bad password|exit before auth|auth fail|invalid user|password auth fail|connection closed.*auth" 2>/dev/null)
+        ssh_fail=$(logread 2>/dev/null | grep -iE "dropbear|sshd" | grep -ciE "bad password|bad login|invalid user|auth fail|password auth fail|nonexistent user" 2>/dev/null)
     fi
     # 备用：从系统日志文件读取
     if [ "$ssh_fail" -eq 0 ] 2>/dev/null; then
         for logf in /var/log/messages /tmp/log/messages /var/log/syslog; do
             [ -f "$logf" ] && {
-                f=$(grep -iE "dropbear|sshd" "$logf" 2>/dev/null | grep -ciE "bad password|exit before auth|auth fail|invalid user|password auth fail" 2>/dev/null)
+                f=$(grep -iE "dropbear|sshd" "$logf" 2>/dev/null | grep -ciE "bad password|bad login|invalid user|auth fail|password auth fail|nonexistent user" 2>/dev/null)
                 [ -n "$f" ] && [ "$f" -gt 0 ] 2>/dev/null && ssh_fail=$f && break
             }
         done
@@ -631,33 +728,13 @@ cmd_port_list() {
     }
     nft_cache=$(get_nft_dstnat)
     
-    # 从 fw4 表缓存里统计某个外部端口的命中数（DNAT 规则上的计数器）
-    # $1=外部端口 $2=family（ipv4/ipv6） $3=协议（tcp/udp/tcp udp）
-    # 同端口可能对应多条 nft 规则（tcp+udp、多目标），这里求和
-    get_port_pkts() {
-        local dport="$1" fam="$2" proto="$3" pf lines sum
-        [ -z "$dport" ] && { echo 0; return; }
-        case "$proto" in
-            *tcp*udp*|*udp*tcp*) pf='(tcp|udp)' ;;
-            udp*) pf='udp' ;;
-            tcp*) pf='tcp' ;;
-            *) pf='(tcp|udp|icmp|icmpv6|sctp)' ;;
-        esac
-        if [ "$fam" = "ipv6" ]; then
-            lines=$(echo "$nft_cache" | grep -E 'dnat ip6')
-        else
-            lines=$(echo "$nft_cache" | grep -E 'dnat ip (to )?[0-9]')
-        fi
-        sum=$(echo "$lines" | grep -E "${pf}[[:space:]]+dport[[:space:]]+${dport}[[:space:]]" \
-            | grep -o 'packets [0-9]*' | awk '{s += $2} END {print s + 0}')
-        [ -n "$sum" ] && echo "$sum" || echo 0
-    }
-    
-    # 按 fw4 规则名（comment "!fw4: <name>"）统计命中数：IPv6 直连放行规则用这个口径
-    get_rule_pkts() {
+    # 按 fw4 规则名（comment "!fw4: <name>"）精确统计命中数：
+    # 兼容 IPv4/IPv6、端口范围、TCP+UDP 以及 IPv6 直连放行规则；
+    # 精确到结尾引号，避免把同名反射规则 "... (reflection)" 的计数算进来。
+    get_named_pkts() {
         local name="$1"
         [ -z "$name" ] && { echo 0; return; }
-        echo "$nft_cache" | grep -F "!fw4: $name" \
+        echo "$nft_cache" | grep -F "!fw4: ${name}\"" \
             | grep -o 'packets [0-9]*' | awk '{s += $2} END {print s + 0}'
     }
     
@@ -724,7 +801,7 @@ cmd_port_list() {
     while IFS='|' read -r idx name proto sp dip dp en; do
         [ -z "$name" ] && continue
         pkts="0"
-        [ -n "$sp" ] && pkts=$(get_port_pkts "$sp" ipv4 "$proto")
+        [ -n "$sp" ] && pkts=$(get_named_pkts "$name")
         echo "$idx|$name|$proto|$sp|$dip|$dp|$en|$pkts"
     done < "$pv4f"
     rm -f "$pv4f"
@@ -779,8 +856,8 @@ cmd_port_list() {
 
     while IFS='|' read -r idx name proto dp en dip; do
         [ -z "$name" ] && continue
-        # v1.8.19：IPv6 直连放行规则按 fw4 规则名取计数器（之前拿 dstnat 端口匹配，恒为 0）
-        pkts=$(get_rule_pkts "Allow-IPv6-${dp}-${proto}")
+        # v1.9.9：按规则名精确取计数器，自定义规则名同样能显示命中数
+        pkts=$(get_named_pkts "$name")
         anchor=$(echo "$track_data" | awk -v P="$dp" -v R="$proto" '
             /\.port=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_p=v }
             /\.proto=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_r=v }
@@ -837,7 +914,7 @@ cmd_port_list() {
 
     while IFS='|' read -r idx name proto sp dip dp en; do
         [ -z "$name" ] && continue
-        pkts=$(get_port_pkts "$sp" ipv6 "$proto")
+        pkts=$(get_named_pkts "$name")
         anchor=$(echo "$track_data" | awk -v P="$sp" -v R="$proto" '
             /\.port=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_p=v }
             /\.proto=/ { v=$0; sub(/.*=/,"",v); gsub(/\047/,"",v); cur_r=v }
@@ -2112,6 +2189,27 @@ cmd_rule_del() {
 }
 
 # ========== 8. SSH登录日志（适配dropbear + BusyBox） ==========
+# 从 dropbear 日志行提取来源 IP：兼容 from 1.2.3.4:port 与 from <1.2.3.4:port> / IPv6
+ssh_extract_ip() {
+    local line="$1" ip=""
+    ip=$(echo "$line" | sed -n 's/.*from <\([^>]*\)>.*/\1/p')
+    if [ -n "$ip" ]; then
+        ip="${ip%:*}"
+        ip="${ip#\[}"
+        ip="${ip%\]}"
+    else
+        ip=$(echo "$line" | sed -n 's/.*from \([^ ]*\):.*/\1/p')
+    fi
+    [ -n "$ip" ] && echo "$ip" || echo "unknown"
+}
+
+# 真实认证失败行：排除 "Exit before auth ... 0 fails" 这类正常探测/断开噪声，
+# 也避免 "Bad password attempt" 与退出汇总行被重复计数。
+ssh_is_fail_line() {
+    local line="$1"
+    echo "$line" | grep -qiE 'bad password|bad login|invalid user|auth fail|password auth fail|nonexistent user'
+}
+
 cmd_ssh_log() {
     limit="${1:-50}"
     # 【v1.9.5】limit 必须是纯数字，否则 tail/head 可能被当成非法参数（甚至变成文件名/选项）
@@ -2133,38 +2231,37 @@ cmd_ssh_log() {
         # 用户名: for 'root' -> 提取引号内
         user=$(echo "$line" | sed -n "s/.*for '\([^']*\)'.*/\1/p")
         [ -z "$user" ] && user="root"
-        # IP: from 192.168.31.100:52341 -> 提取from后面的IP
-        ip=$(echo "$line" | sed -n 's/.*from \([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip=$(echo "$line" | sed -n 's/.*from <\([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip="unknown"
+        ip=$(ssh_extract_ip "$line")
         echo "$log_time|$user|$ip|success"
     done
 
     # 失败登录
     echo "---FAILED---"
-    logread 2>/dev/null | grep -i "dropbear" | grep -i "bad password\|invalid user\|exit before auth\|auth fail" | tail -n "$limit" | while read -r line; do
+    logread 2>/dev/null | grep -i "dropbear" | tail -n 500 | while read -r line; do
+        ssh_is_fail_line "$line" || continue
         log_time=$(echo "$line" | sed -n 's/^\([A-Z][a-z][a-z] [A-Z][a-z][a-z] [0-9]* [0-9:]*\).*/\1/p')
         [ -z "$log_time" ] && log_time=$(echo "$line" | awk '{print $1" "$2" "$3" "$4}')
         user=$(echo "$line" | sed -n "s/.*for '\([^']*\)'.*/\1/p")
         [ -z "$user" ] && user="unknown"
-        ip=$(echo "$line" | sed -n 's/.*from \([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip=$(echo "$line" | sed -n 's/.*from <\([0-9.]*\):.*/\1/p')
-        [ -z "$ip" ] && ip="unknown"
+        ip=$(ssh_extract_ip "$line")
         if echo "$line" | grep -qi "bad password"; then
             reason="密码错误"
-        elif echo "$line" | grep -qi "invalid user"; then
+        elif echo "$line" | grep -qiE "invalid user|bad login|nonexistent user"; then
             reason="无效用户"
-        elif echo "$line" | grep -qi "exit before auth"; then
-            reason="未认证断开"
         else
             reason="认证失败"
         fi
         echo "$log_time|$user|$ip|$reason"
-    done
+    done | tail -n "$limit"
 
-    # 失败IP统计
+    # 失败IP统计（按真实认证失败次数排序）
     echo "---STATS---"
-    logread 2>/dev/null | grep -i "dropbear" | grep -i "bad password\|invalid user\|exit before auth" | sed -n 's/.*from \([0-9.]*\):.*/\1/p' | sort | uniq -c | sort -rn | head -10 | while read -r count ip; do
+    logread 2>/dev/null | grep -i "dropbear" | tail -n 500 | while read -r line; do
+        ssh_is_fail_line "$line" || continue
+        ip=$(ssh_extract_ip "$line")
+        [ "$ip" = "unknown" ] && continue
+        echo "$ip"
+    done | sort | uniq -c | sort -rn | head -10 | while read -r count ip; do
         echo "$ip|$count"
     done
 
@@ -8677,12 +8774,24 @@ document.addEventListener('DOMContentLoaded', function () {
 ### 5.13 files/usr/lib/lua/luci/view/netmanager/overview.htm
 
 - **用途**：系统概览页：防火墙状态 / 端口统计 / 网络信息 / 快捷操作
-- **规模**：124 行
+- **规模**：186 行
 - **维护要点**：footer 含版本号（登记处 4）
 
 ```html
 <%+header%>
 <%+netmanager/common_head%>
+<style>
+.nm-iface-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; margin-bottom: 4px; }
+.nm-iface-card { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px 16px; }
+.nm-iface-title { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px 0 !important; padding-bottom: 10px; border-bottom: 1px solid #e5e7eb; font-size: 14px; color: #111827; }
+.nm-iface-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.nm-iface-table td { padding: 7px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: top; color: #374151; word-break: break-all; }
+.nm-iface-table tr:last-child td { border-bottom: none; }
+.nm-iface-table td:first-child { width: 38%; color: #6b7280; white-space: nowrap; word-break: normal; }
+@media (max-width: 760px) {
+    .nm-iface-grid { grid-template-columns: 1fr; }
+}
+</style>
 <div class="netmanager-container">
     <div class="netmanager-header">
         <h1>网络管理</h1>
@@ -8723,33 +8832,58 @@ document.addEventListener('DOMContentLoaded', function () {
                 <div class="card-value" id="mem_percent">--</div>
             </div>
         </div>
-        <h3>网络信息</h3>
-        <table class="netmanager-table">
-            <tr><td width="30%">WAN IP</td><td id="wan_ip">--</td></tr>
-            <tr><td>LAN IP</td><td id="lan_ip">--</td></tr>
-            <tr><td>默认转发目标</td><td id="default_target">--</td></tr>
-            <tr><td>运行时间</td><td id="uptime">--</td></tr>
-            <tr><td>系统负载</td><td id="load">--</td></tr>
-        </table>
-        <h3>IPv6 状态</h3>
-        <table class="netmanager-table">
-            <tr><td width="30%">IPv6 出口</td><td id="ipv6_status">--</td></tr>
-            <tr><td>WAN IPv6 地址（运营商 IA_NA /64）</td><td id="wan_ipv6" style="word-break:break-all;">--</td></tr>
-            <tr><td>PD 前缀（IA_PD 委派给内网）</td><td id="pd_prefix">--</td></tr>
-            <tr><td>LAN 分发地址</td><td id="lan_ipv6">--</td></tr>
-            <tr><td>IPv6 默认路由</td><td id="ipv6_gw">--</td></tr>
-        </table>
-        <div class="text-muted" style="margin-top:6px;font-size:12px;">
+
+        <div class="nm-iface-grid">
+            <div class="nm-iface-card">
+                <h3 class="nm-iface-title"><span>🌐 WAN 接口</span><span class="badge badge-blue">外网</span></h3>
+                <table class="nm-iface-table">
+                    <tr><td>上网方式</td><td id="wan_proto">--</td></tr>
+                    <tr><td>逻辑接口</td><td id="wan_iface">--</td></tr>
+                    <tr><td>物理网口</td><td id="wan_phy">--</td></tr>
+                    <tr><td>MAC 地址</td><td id="wan_mac">--</td></tr>
+                    <tr><td>IPv4 地址</td><td id="wan_ip">--</td></tr>
+                    <tr><td>IPv4 网关</td><td id="wan_gw">--</td></tr>
+                    <tr><td>IPv6 出口</td><td id="ipv6_status">--</td></tr>
+                    <tr><td>WAN IPv6 地址</td><td id="wan_ipv6">--</td></tr>
+                    <tr><td>IPv6 默认路由</td><td id="ipv6_gw">--</td></tr>
+                    <tr><td>DNS 模式</td><td id="dns_mode">--</td></tr>
+                    <tr><td>上游 DNS（IPv4）</td><td id="dns_wan4">--</td></tr>
+                    <tr><td>上游 DNS（IPv6）</td><td id="dns_wan6">--</td></tr>
+                </table>
+            </div>
+            <div class="nm-iface-card">
+                <h3 class="nm-iface-title"><span>🏠 LAN 接口</span><span class="badge badge-green">内网</span></h3>
+                <table class="nm-iface-table">
+                    <tr><td>逻辑接口</td><td id="lan_iface">--</td></tr>
+                    <tr><td>成员网口</td><td id="lan_ports">--</td></tr>
+                    <tr><td>MAC 地址</td><td id="lan_mac">--</td></tr>
+                    <tr><td>IPv4 地址</td><td id="lan_ip">--</td></tr>
+                    <tr><td>LAN IPv6 地址</td><td id="lan_ipv6">--</td></tr>
+                    <tr><td>PD 前缀</td><td id="pd_prefix">--</td></tr>
+                    <tr><td>下发 DNS（IPv4）</td><td id="dns_lan4">--</td></tr>
+                    <tr><td>下发 DNS（IPv6）</td><td id="dns_lan6">--</td></tr>
+                </table>
+            </div>
+        </div>
+        <div class="text-muted" style="margin-top:10px;font-size:12px;">
             说明：WAN 的 /64 是运营商通过 DHCPv6（IA_NA）单独分配给拨号接口的地址，PD（IA_PD）是运营商另外委派给内网使用的号段，两者本来就是两套分配，前缀不同段属正常；本页显示接口上的真实地址，不由 PD 推算。
         </div>
-        <h3>DNS</h3>
-        <table class="netmanager-table">
-            <tr><td width="30%">DNS 模式</td><td id="dns_mode">--</td></tr>
-            <tr><td>WAN 上游 DNS（IPv4）</td><td id="dns_wan4" style="word-break:break-all;">--</td></tr>
-            <tr><td>WAN 上游 DNS（IPv6）</td><td id="dns_wan6" style="word-break:break-all;">--</td></tr>
-            <tr><td>LAN 下发 DNS（IPv4）</td><td id="dns_lan4" style="word-break:break-all;">--</td></tr>
-            <tr><td>LAN 下发 DNS（IPv6）</td><td id="dns_lan6" style="word-break:break-all;">--</td></tr>
+
+        <h3>物理网口</h3>
+        <div class="nm-table-wrap">
+        <table class="netmanager-table" id="phy_table">
+            <thead><tr><th>网口</th><th>角色</th><th>链路</th><th>速率</th><th>MAC 地址</th></tr></thead>
+            <tbody id="phy_tbody"><tr><td colspan="5" class="empty-state">加载中...</td></tr></tbody>
         </table>
+        </div>
+
+        <h3>系统信息</h3>
+        <table class="netmanager-table">
+            <tr><td width="30%">运行时间</td><td id="uptime">--</td></tr>
+            <tr><td>系统负载</td><td id="load">--</td></tr>
+            <tr><td>默认转发目标</td><td id="default_target">--</td></tr>
+        </table>
+
         <h3>快捷操作</h3>
         <div class="netmanager-toolbar">
             <button class="btn btn-primary" onclick="fwAction('reload')">重载防火墙</button>
@@ -8763,6 +8897,27 @@ document.addEventListener('DOMContentLoaded', function () {
 </div>
 <script>
 const API_URL = '<%=luci.dispatcher.build_url("admin/netmanager/api")%>';
+function renderPhyPorts(raw) {
+    const tbody = document.getElementById('phy_tbody');
+    if (!tbody) return;
+    const rows = (raw || '').split(';').filter(Boolean);
+    if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state">未检测到物理网口</td></tr>';
+        return;
+    }
+    let html = '';
+    rows.forEach(item => {
+        const p = item.split('|');
+        if (p.length < 5) return;
+        const roleCls = p[1] === 'WAN' ? 'badge-blue' : (p[1] === 'LAN' ? 'badge-green' : 'badge-gray');
+        const linkCls = p[2] === '已连接' ? 'badge-green' : 'badge-red';
+        html += `<tr><td><b>${escapeHtml(p[0])}</b></td><td><span class="badge ${roleCls}">${escapeHtml(p[1])}</span></td>`
+            + `<td><span class="badge ${linkCls}">${escapeHtml(p[2])}</span></td>`
+            + `<td>${escapeHtml(p[3])}</td><td>${escapeHtml(p[4])}</td></tr>`;
+    });
+    const out = html || '<tr><td colspan="5" class="empty-state">未检测到物理网口</td></tr>';
+    if (tbody.innerHTML !== out) tbody.innerHTML = out;
+}
 function loadOverview() {
     nmFetch({
         method: 'POST',
@@ -8775,6 +8930,10 @@ function loadOverview() {
                 const idx = line.indexOf('=');
                 const key = line.substring(0, idx);
                 const value = line.substring(idx + 1);
+                if (key === 'PHY_PORTS') {
+                    renderPhyPorts(value);
+                    return;
+                }
                 const el = document.getElementById(key.toLowerCase());
                 if (el) {
                     if (key === 'FW_STATUS') {
@@ -8812,12 +8971,19 @@ setInterval(loadOverview, 30000);
 ### 5.14 files/usr/lib/lua/luci/view/netmanager/port_forward.htm
 
 - **用途**：端口转发管理页：IPv4/IPv6 DNAT 列表 + 「IPv6 端口放行（直连）」区 + 添加/编辑/删除/跟踪
-- **规模**：434 行
+- **规模**：462 行
 - **维护要点**：放行区来源标注（自动配套/自定义）；删除/编辑一律数组下标传参，不传自由文本
 
 ```html
 <%+header%>
 <%+netmanager/common_head%>
+<style>
+.nm-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.nm-table-wrap .netmanager-table { min-width: max-content; }
+.nm-table-wrap .netmanager-table th,
+.nm-table-wrap .netmanager-table td { white-space: nowrap; }
+.nm-table-wrap .netmanager-table td button { margin: 0 2px 0 0; }
+</style>
 <div class="netmanager-container">
     <div class="netmanager-header">
         <h1>网络管理</h1>
@@ -8826,6 +8992,7 @@ setInterval(loadOverview, 30000);
     <%+netmanager/nav%>
     <div class="netmanager-content">
         <h2>端口转发管理</h2>
+        <div class="text-muted" style="margin:-8px 0 12px;">命中数和规则列表每 5 秒自动刷新。</div>
         <!-- 添加表单 -->
         <div class="netmanager-form" id="add_form">
             <div style="margin-bottom:8px;"><b>添加端口转发</b></div>
@@ -8883,10 +9050,12 @@ setInterval(loadOverview, 30000);
             <input type="hidden" id="edit_old_ipver">
         </div>
         <h3>IPv4 端口转发 (DNAT)</h3>
+        <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv4_table">
             <thead><tr><th>名称</th><th>协议</th><th>外部端口</th><th>目标地址</th><th>命中数</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr><td colspan="7" class="empty-state">—</td></tr></tbody>
         </table>
+        </div>
         <h3>IPv6 端口映射 (DNAT)</h3>
         <div class="text-muted" style="margin-bottom:6px;">
             与 IPv4 对称：外部端口映射到内网主机的 IPv6 地址（ipv6:port）。目标填 IPv4 时自动解析该主机当前公网 IPv6，
@@ -8895,20 +9064,24 @@ setInterval(loadOverview, 30000);
             带端口翻译的映射（外部≠内部，如 666→555）由 DNAT 自动放行（ct status dnat accept），不会在下方生成放行规则，属正常现象。
             <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
         </div>
+        <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv6dnat_table">
             <thead><tr><th>名称</th><th>协议</th><th>外部端口</th><th>目标地址</th><th>跟踪锚点</th><th>命中数</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr><td colspan="8" class="empty-state">—</td></tr></tbody>
         </table>
+        </div>
         <h3>IPv6 端口放行（直连）</h3>
         <div class="text-muted" style="margin-bottom:6px;">
             转发是转发，放行是放行：上表 DNAT 管「连路由器 WAN 地址」的翻译路径；本表放行规则管「域名直连内网主机 GUA」
             的路径（无翻译端口时 DNAT 为空操作、不打 ct 标记，必须靠放行规则）。目的IP 锁定单台主机，非整段放行。
             「自动配套」规则随 IPv6 映射自动增删；禁用只断直连路径，不影响转发。
         </div>
+        <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv6allow_table">
             <thead><tr><th>名称</th><th>协议</th><th>放行端口</th><th>目的IP</th><th>来源</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr><td colspan="7" class="empty-state">—</td></tr></tbody>
         </table>
+        </div>
         <div id="action_result" class="netmanager-result"></div>
     </div>
     <div class="footer-sign">网络管理插件 v<%+netmanager/ver%></div>
@@ -9051,7 +9224,14 @@ function aggregatePortRows(rows, isV6) {
     result.sort((a, b) => (a.order || 0) - (b.order || 0));
     return result;
 }
+let portListLoading = false;
+function renderTbody(selector, html) {
+    const el = document.querySelector(selector);
+    if (el && el.innerHTML !== html) el.innerHTML = html;
+}
 function loadPortList() {
+    if (portListLoading) return;
+    portListLoading = true;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=port_list'})
     .then(r => r.text()).then(data => {
         const sections = data.split('---');
@@ -9111,11 +9291,18 @@ function loadPortList() {
                 : '<span class="text-muted">未跟踪</span>';
             ipv6dHtml += `<tr><td>${escapeHtml(r.name)}</td><td>${protoBadgeHtml(r.proto)}</td><td><b>${escapeHtml(r.sp)}</b></td><td>${dipCell}</td><td>${anchorCell}</td><td>${escapeHtml(r.pkts)}</td><td>${status}</td><td><button class="btn btn-success btn-sm" onclick="trackV6(${rowId})">跟踪</button> <button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
         });
-        document.querySelector('#ipv4_table tbody').innerHTML = ipv4Html || '<tr><td colspan="7" class="empty-state">暂无规则</td></tr>';
-        document.querySelector('#ipv6dnat_table tbody').innerHTML = ipv6dHtml || '<tr><td colspan="8" class="empty-state">暂无规则</td></tr>';
-        document.querySelector('#ipv6allow_table tbody').innerHTML = ipv6aHtml || '<tr><td colspan="7" class="empty-state">暂无放行规则</td></tr>';
+        renderTbody('#ipv4_table tbody', ipv4Html || '<tr><td colspan="7" class="empty-state">暂无规则</td></tr>');
+        renderTbody('#ipv6dnat_table tbody', ipv6dHtml || '<tr><td colspan="8" class="empty-state">暂无规则</td></tr>');
+        renderTbody('#ipv6allow_table tbody', ipv6aHtml || '<tr><td colspan="7" class="empty-state">暂无放行规则</td></tr>');
+        portListLoading = false;
+    }).catch(e => {
+        portListLoading = false;
     });
 }
+// 命中数实时刷新（5 秒；页面隐藏时暂停请求）
+setInterval(function () {
+    if (!document.hidden) loadPortList();
+}, 5000);
 // v1.8.13：IPv6 端口放行区 启用/禁用 与 删除（仅自定义规则可删）
 function toggleAllow(rowId) {
     const r = window.ALLOW_ROWS && window.ALLOW_ROWS[rowId];
@@ -12208,7 +12395,7 @@ ls -lh "$OUTFILE"
 ### 5.31 tools/publish_istore.sh
 
 - **用途**：上架 PR 工具：blob→tree(base_tree 取上游 pending/main)→commit→ref→PR，幂等（同 head 有 open PR 则跳过）
-- **规模**：267 行
+- **规模**：271 行
 - **维护要点**：GH_TOKEN 走 ISTORE_TOKEN；DRY_RUN=1 干跑；请求体走 stdin，避免 argv 过长
 
 ```bash
@@ -12366,9 +12553,11 @@ IPK_PR=$(pr_open "$UP_REPO" "$BRANCH" "pending" \
 
 ### 界面预览
 
-![界面预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
+![系统概览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-overview.png)
 
-> 演示图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+![端口转发](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-port-forward.png)
+
+> 预览图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
 
 ### 包说明
 
@@ -12438,9 +12627,11 @@ META_PR=$(pr_open "$UP_META" "$META_BRANCH" "main" \
 
 ### 界面预览
 
-![界面预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
+![系统概览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-overview.png)
 
-> 演示图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+![端口转发](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-port-forward.png)
+
+> 预览图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
 
 ### 包信息
 
@@ -12649,7 +12840,7 @@ if __name__ == "__main__":
 ```make
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.9.8
+PKG_VERSION:=1.9.9
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理
@@ -13136,6 +13327,16 @@ if __name__ == "__main__":
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.9.9 (2026-12-19)
+
+> 主题：系统概览按接口重新整合（WAN/LAN/物理网口），补齐命中数自动刷新与精准统计，修复 SSH 失败排行榜解析，并更新界面预览图。
+
+- **系统概览按接口分类**：顶部状态卡片保留，下面拆成 WAN 接口 / LAN 接口两张卡片（上网方式、逻辑接口、物理网口、MAC、IPv4/IPv6、网关、IPv6 出口与默认路由、PD 前缀、WAN 上游与 LAN 下发双栈 DNS）；新增物理网口表（网口名 / 角色 WAN·LAN·未使用 / 链路状态 / 速率 / MAC）与系统信息区（运行时间、负载、默认转发目标）；桌面端双列、窄屏自动堆叠。
+- **端口转发命中数与排版修复**：表格强制单行不折行（宽屏自适应、窄屏横向滚动），操作按钮不再被挤成两行；后端命中数改为按 fw4 规则名（`comment "!fw4: <name>"`）精确统计，兼容端口范围、TCP+UDP、IPv6 DNAT 与 IPv6 直连放行规则，并排除 `(reflection)` 反射规则；列表与命中数每 5 秒自动刷新（页面隐藏时暂停）。
+- **修复 SSH 登录日志失败排行榜**：dropbear 日志实际为 `from <IP:port>`，旧解析只认 `from IP:port` 导致排行统计恒为空；统一兼容 `from IP:port`、`from <IP:port>` 与 IPv6，过滤 `Exit before auth ... 0 fails` 正常探测/断开噪声，只统计 `Bad password attempt` / `Bad login attempt` / `invalid user` 等真实认证失败，并修复无效用户识别。
+- **文档与预览**：README 界面预览更新为新版系统概览与端口转发示例图（`docs/images/preview-overview.png`、`preview-port-forward.png`），示例数据均为文档专用地址段；功能说明与最近更新日志同步。
+- **验证**：路由器 `tests/shell-unit.sh` **70/70 全部通过**；模拟 dropbear 日志验证失败列表与 Top 10 排行输出正确；端口列表按规则名取计数器与实际 nft 计数一致；离线渲染预览图与真实视图模板一致；最终仓库文件与路由器部署文件 md5 一致。
+
 ### v1.9.8 (2026-12-19)
 
 > 主题：范围端口转发在插件里合并成一条逻辑规则显示与管理，底层仍逐端口一一对应；完善范围映射校验与范围级编辑/删除/跟踪。
@@ -13155,16 +13356,6 @@ if __name__ == "__main__":
 - **存量规则自愈迁移**：新增 `nm_migrate_range_forwards`（`port_list` / `port_add` / `port_edit` / `port_sync_v6` 触发，cron 每 10 分钟兜底），自动拆分旧的「范围→范围」redirect，并迁移 v6track 锚点、清理旧 `Allow-IPv6-<范围>` 残留。
 - **澄清 666→555 在「IPv6 端口放行」列表没有条目**：带端口翻译的映射（外部≠内部）由 fw4 内建 `ct status dnat accept` 自动放行（隔离 netns 实测通过），不会在直连放行区生成配套规则，属正常现象；端口转发页已补充文案说明。
 - **测试**：`tests/shell-unit.sh` 新增 `nm_port_plan` 6 项用例；模拟 UCI 全链路验证迁移 / 新增 / 编辑 / 非法输入不改配置；路由器部署后核对 fw4 / nft 规则与存量条目迁移结果。
-
-### v1.9.6 (2026-12-06)
-
-> 主题：修复「重启后订阅不自动恢复、一直瘫到手动启用」——给订阅规则加高频自愈兜底，且严格跟随开关、保证随时关得掉。
-
-- **订阅规则自愈兜底（新增 `china_selfheal`）**：订阅规则只在内核 nft 内存里，重启即清空，靠开机重建（S99 自启 + WAN hotplug）恢复；那一下若没跑成，此前没有高频补跑兜底，会一直瘫到手动启用或每周更新 cron（真机实测一次重启后瘫约 15 小时）。新增 `*/10` cron：发现「开关=1 但对应规则链缺失」自动重建；动作写 syslog（`netmanager-selfheal`，不受 `log_enable` 限制），兜底一旦动作即说明开机重建曾失败，可追溯。
-- **严格跟随开关，保证关得掉**：判定实时读 uci 开关，与「关闭」流程天然互斥——开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族，关掉的族绝不碰。判定抽成纯函数 `selfheal_decide`，9 个单测覆盖 开/关 × 在/缺 全矩阵（关键用例：关+缺失→绝不重建；只关 v4 留 v6→只补 v6）。
-- **设备侧临时兜底自动迁移**：v1.9.5 时期曾在真机手工挂过临时 `selfheal.sh` + cron；本版自动识别并清理（脚本按内容标记识别，防误删同名用户文件），换成内置实现。cron 行尾标记含 `netmanager china_filter` 但不含 `china_filter update`：卸载按前缀统一清理、disable 的 `china_cron_remove` 不会误删——两种行为均有单测守护。
-- **全路径幂等补建**：install.sh、`china_filter boot`、v4/v6 enable 均补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖。仅 v6 缺失时只调 `china6_filter boot`，不打扰健康的 v4。
-- **真机验证（iStoreOS 25.12 x86_64）**：base64 无损部署，md5 与仓库一致；`sh -n` 通过；后端单测 **52/52**（9 条自愈判定矩阵 + 2 条 cron 标记兼容 + 2 条 uci 节路径防回归 + 原有 39）、前端回归 **13 项 FAILS=0**、模板冒烟通过。迁移实测：临时 `selfheal.sh` 与其 cron 被自动清除、内置 `*/10 china_selfheal` cron 就位（恰 1 条）；健康态空跑 rc=0 无误动作、无 syslog 误报；开关 1/1、v4/v6 规则链 1/1、`/etc/config/firewall` md5 不变、8 个 v6track 锚点、4 张 nft 表均与部署前一致。
 
 
 ```
@@ -13281,13 +13472,13 @@ dist/
 ### 5.40 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：486 行
+- **规模**：464 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.8
+> 版本：v1.9.9
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -13299,9 +13490,11 @@ dist/
 
 ## 界面预览
 
-![界面预览](docs/images/netmanager-demo.gif)
+![系统概览](docs/images/preview-overview.png)
 
-> 演示图使用**示例数据**渲染（文档专用地址段 198.51.100.x / 2001:db8::/32 与公共 DNS），不含任何真实 WAN IP、IPv6 地址、域名或登录信息。依次为：系统概览（IPv6 状态 / WAN·LAN 双栈 DNS）→ 端口转发（IPv4/IPv6 DNAT 与直连放行）→ IP过滤（中国 IPv4 限制 / 手动白名单）→ 设置。
+![端口转发](docs/images/preview-port-forward.png)
+
+> 预览图使用**示例数据**渲染（文档专用地址段 198.51.100.x / 2001:db8::/32 与公共 DNS），不含任何真实 WAN IP、IPv6 地址、域名或登录信息。依次为：系统概览（按 WAN / LAN 接口分类，含物理网口与上网方式）→ 端口转发（范围规则合并显示、操作按钮单行、命中数自动刷新）。
 
 ## 安装方式速览
 
@@ -13321,10 +13514,10 @@ dist/
 
 ### 防火墙管理（原 luci-app-fwmanager）
 
-1. **系统概览**：防火墙状态 / 端口统计 / 网络信息 / 快捷操作；IPv6 状态区展示 WAN 全局地址（含完整前缀长度）、PD 委派前缀（按 DHCPv6-PD 实际长度）、LAN 分发地址；DNS 区按「WAN 上游 / LAN 下发」× 「IPv4 / IPv6」四行分开显示，不再混成一串
-2. **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP/UDP/双协议、单端口与端口范围（范围→范围按顺序逐端口对应，列表合并为一条范围规则显示并支持范围级编辑/删除/跟踪；支持范围→单端口，拒绝内外范围长度不一致或单端口→范围）；「IPv6 端口放行（直连）」区独立展示直连放行规则（转发是转发，放行是放行），自动配套规则随映射增删与前缀跟随，支持启用/禁用
+1. **系统概览**：顶部状态卡片 + 按接口分类整合（WAN / LAN 各一张卡片：上网方式、逻辑接口、物理网口、MAC、IPv4/IPv6、网关、跟踪与双栈 DNS）+ 物理网口清单（角色 / 链路 / 速率 / MAC）+ 系统信息与快捷操作；IPv6 区展示 WAN 全局地址（含完整前缀长度）、PD 委派前缀（按 DHCPv6-PD 实际长度）、LAN 分发地址；DNS 按「WAN 上游 / LAN 下发」×「IPv4 / IPv6」分开显示
+2. **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP/UDP/双协议、单端口与端口范围（范围→范围按顺序逐端口对应，列表合并为一条范围规则显示并支持范围级编辑/删除/跟踪；支持范围→单端口，拒绝内外范围长度不一致或单端口→范围）；列表整行不折行（宽屏自适应、窄屏横向滚动），命中数按 fw4 规则名精确统计并每 5 秒自动刷新；「IPv6 端口放行（直连）」区独立展示直连放行规则（转发是转发，放行是放行），自动配套规则随映射增删与前缀跟随，支持启用/禁用
 3. **防火墙规则管理**：自定义通信规则增删改 + 常用模板一键应用 + 源IP/目的IP 粒度列；IPv6 端口放行规则不在此页（归端口转发页「IPv6 端口放行」区）
-4. **SSH 登录日志**：成功/失败记录 + 失败 IP 排行 Top 10 + 自动刷新
+4. **SSH 登录日志**：成功/失败记录 + 失败 IP 排行 Top 10 + 自动刷新；兼容 dropbear `from IP:port` 与 `from <IP:port>` / IPv6 格式，失败排行只统计真实认证失败并过滤 `Exit before auth ... 0 fails` 正常断开噪声
 5. **端口访问日志**：活跃连接 / 入站出站计数 / 拦截统计
 6. **IP过滤（v1.8.19 新增，一级页面）**：中国 IPv4 / IPv6 访问限制、手动黑名单、手动白名单集中在一页（`admin/netmanager/ip_filter`），页内 4 个子页签切换，样式与顶部导航一致
    - **中国 IPv4 访问限制**：仅允许中国大陆 IPv4 访问已开放端口，境外 IPv4 新建连接丢弃；独立 nft 表 `inet netmanager`（fw4 reload 不影响）；订阅链接与 cron 更新计划可自定义；开机 init + WAN hotplug 自愈；旧版 nft 自动降级兼容
@@ -13726,7 +13919,13 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.8（2026-12-19）**
+**最近一版：v1.9.9（2026-12-19）**
+
+- **系统概览按接口重新整合**：保留顶部状态卡片，WAN / LAN 各一张卡片（上网方式、逻辑接口、物理网口、MAC、IPv4/IPv6、网关、IPv6 出口与默认路由、双栈 DNS），新增物理网口表（角色 / 链路 / 速率 / MAC）与系统信息区
+- **端口转发继续打磨**：表格强制单行不折行、操作按钮不再叠两行；命中数改为按 fw4 规则名精确统计（兼容端口范围、TCP+UDP、IPv6 与直连放行，排除反射规则）并每 5 秒自动刷新
+- **修复 SSH 失败排行榜**：兼容 dropbear `from <IP:port>` 格式与 IPv6，过滤 `Exit before auth ... 0 fails` 正常断开噪声，只统计真实认证失败；README 界面预览图同步更新为新版示例图
+
+**v1.9.8（2026-12-19）**
 
 - **范围端口转发合并展示**：底层仍是逐端口一一对应的 DNAT，插件列表自动合并回「51115-51117 → 21115-21117」一条范围规则；TCP 与 UDP 范围一致时合并显示为「TCP+UDP」，命中数累加，不用一条一条管理
 - **范围级编辑/删除/跟踪**：编辑、删除、IPv6 跟踪锚点均支持按整段范围一次操作，自动覆盖底层拆分的逐端口规则、v6track 锚点与 Allow-IPv6 放行规则
@@ -13738,36 +13937,6 @@ IPv4（每行一个 CIDR）：
 - **同范围与非法组合处理**：外部=内部范围不再写 `dest_port`（保留各端口原号）；范围→单端口保持单条；外部单端口→内部范围、范围长度不一致直接报错拒绝
 - **存量规则自动迁移**：打开页面 / 新增 / 编辑 / 每 10 分钟同步时，自动把旧的「范围→范围」redirect 拆分成逐端口规则，并迁移 v6track 锚点、清理旧放行残留
 - **说明**：带端口翻译的映射（如 666→555）由 fw4 `ct status dnat accept` 自动放行，不在「IPv6 端口放行」生成配套规则，属正常现象
-
-**v1.9.6（2026-12-06）**
-
-- **订阅规则自愈兜底**：新增 `china_selfheal` + `*/10` cron——订阅规则只在内核内存里，重启即清空；开机重建若失败，此前会一直瘫到手动启用（真机实测瘫约 15 小时）；现在发现「开关开着但规则缺失」10 分钟内自动重建，并写 syslog 留痕（不受 log_enable 限制）
-- **严格跟随开关，保证关得掉**：判定实时读 uci 开关，开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族；判定抽成纯函数 `selfheal_decide`，9 个单测覆盖开/关 × 在/缺全矩阵（关键用例：关+缺失→绝不重建）
-- **临时兜底自动迁移**：自动识别并清理 v1.9.5 时期的设备侧临时 `selfheal.sh` 与其 cron（按内容标记识别，防误删同名用户文件），换成内置实现；cron 行尾标记保证「disable 不误删、uninstall 能清掉」，并有单测守护
-- **全路径兜底**：install.sh / 开机 boot / v4+v6 enable 都幂等补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖
-
-**v1.9.5（2026-12-01）**
-
-- **端口转发/防火墙规则全字段后端校验**：外部端口、内部端口、协议、IP 版本、目标地址、动作、区域名逐项校验；坏值不再能写进 `firewall` 配置（此前一个垃圾端口就能让 `fw4 reload` 整体失败，连带之后所有防火墙改动一起丢）
-- **编辑 v6 转发时清理旧跟踪锚点**：改端口/协议或改成字面 IPv6 后，旧锚点不再残留（残留会被 5 分钟一次的同步任务把 `dest_ip` 改回锚点值，静默覆盖用户设定）
-- **恢复备份先核验快照，不静默覆盖**：会丢配置/丢锚点时返回 `[NEED_CONFIRM]` 拒绝执行，页面二次确认后带 `force=1` 才恢复；`/root/netmanager-audit/audit.log` 记录卸载/恢复/删除/导入
-- **中国 IP 列表纯化到数值层**：IPv4 每段 ≤255、前缀 ≤32、拒前导零；IPv6 校验组数/双冒号/每组长度/前缀 ≤128；`compat` 回退改为 fail-closed（有坏行即整体中止，不再"缺段仍生效"误杀国内流量）
-- **日志/统计收紧**：`ssh_log`/`access_log` 条数参数强制数字并加引号；LAN 网段按真实掩码计算（非 /24 不再误判）；日志过滤、备份/恢复工作目录改用 `mktemp`
-- **回归基线入仓**：新增 `tests/`（`run.sh` 一键串跑、`shell-unit.sh` 后端校验用例、`regress-dns.lua` 页面 13 项、`smoke-render.lua` 渲染冒烟），全部只读，可在生产路由器直接跑
-
-**v1.9.4（2026-12-01）**
-
-- **修复页签栏左侧一排空白灰框**：补载 ui.js 后 `L.ui.tabs` 把带 `data-tab` 的页签按钮当成 CBI 面板，自动生成一条空标题 `cbi-tabmenu`；改用 `data-pane`（与 IP过滤页一致）
-- **真正只留一个应用入口**：删除 DoH 节内独立「应用设置」按钮（能力是总「应用配置」的子集），文案统一指向页签栏按钮
-- **修复「导入备份」空转**：导入包此前不列出、不能恢复/删除；list/restore/delete 统一白名单并加「导入」徽标，导入补路径预检与同秒防覆盖；`backup_prune` 只清自建备份，不再误删导入包
-- **性能/健壮性**：运行时 DNS 面板 5 次进程合并为 1 次；默认值补齐后 reload cursor；补齐值加安全字符集校验；`bump_version.py` 同步 iStore 元数据版本号
-
-**v1.9.3（2026-12-01）**
-
-- **修复 WAN 页签空高框/依赖隐藏失效**：固件 istorenas 主题不引入 ui.js 致 Lua CBI widget 不渲染（固件级缺陷）；新增 cbi_ui_fix.htm 补载 ui.js/cbi.js，上网设置页与静态 IP 页均注入
-- **卸载/备份补全**：备份/恢复纳入白名单列表；恢复后 network reload + DoH 收敛；卸载 full 清插件生成的 https-dns-proxy 配置；restore/delete 兼容整路径；同秒备份防覆盖。真机卸载→重装→恢复闭环实测通过
-
-
 ## 许可证
 
 MIT License

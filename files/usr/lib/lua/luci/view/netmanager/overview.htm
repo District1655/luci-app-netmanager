@@ -1,5 +1,17 @@
 <%+header%>
 <%+netmanager/common_head%>
+<style>
+.nm-iface-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; margin-bottom: 4px; }
+.nm-iface-card { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px 16px; }
+.nm-iface-title { display: flex; align-items: center; justify-content: space-between; margin: 0 0 10px 0 !important; padding-bottom: 10px; border-bottom: 1px solid #e5e7eb; font-size: 14px; color: #111827; }
+.nm-iface-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.nm-iface-table td { padding: 7px 4px; border-bottom: 1px solid #f1f5f9; vertical-align: top; color: #374151; word-break: break-all; }
+.nm-iface-table tr:last-child td { border-bottom: none; }
+.nm-iface-table td:first-child { width: 38%; color: #6b7280; white-space: nowrap; word-break: normal; }
+@media (max-width: 760px) {
+    .nm-iface-grid { grid-template-columns: 1fr; }
+}
+</style>
 <div class="netmanager-container">
     <div class="netmanager-header">
         <h1>网络管理</h1>
@@ -40,33 +52,58 @@
                 <div class="card-value" id="mem_percent">--</div>
             </div>
         </div>
-        <h3>网络信息</h3>
-        <table class="netmanager-table">
-            <tr><td width="30%">WAN IP</td><td id="wan_ip">--</td></tr>
-            <tr><td>LAN IP</td><td id="lan_ip">--</td></tr>
-            <tr><td>默认转发目标</td><td id="default_target">--</td></tr>
-            <tr><td>运行时间</td><td id="uptime">--</td></tr>
-            <tr><td>系统负载</td><td id="load">--</td></tr>
-        </table>
-        <h3>IPv6 状态</h3>
-        <table class="netmanager-table">
-            <tr><td width="30%">IPv6 出口</td><td id="ipv6_status">--</td></tr>
-            <tr><td>WAN IPv6 地址（运营商 IA_NA /64）</td><td id="wan_ipv6" style="word-break:break-all;">--</td></tr>
-            <tr><td>PD 前缀（IA_PD 委派给内网）</td><td id="pd_prefix">--</td></tr>
-            <tr><td>LAN 分发地址</td><td id="lan_ipv6">--</td></tr>
-            <tr><td>IPv6 默认路由</td><td id="ipv6_gw">--</td></tr>
-        </table>
-        <div class="text-muted" style="margin-top:6px;font-size:12px;">
+
+        <div class="nm-iface-grid">
+            <div class="nm-iface-card">
+                <h3 class="nm-iface-title"><span>🌐 WAN 接口</span><span class="badge badge-blue">外网</span></h3>
+                <table class="nm-iface-table">
+                    <tr><td>上网方式</td><td id="wan_proto">--</td></tr>
+                    <tr><td>逻辑接口</td><td id="wan_iface">--</td></tr>
+                    <tr><td>物理网口</td><td id="wan_phy">--</td></tr>
+                    <tr><td>MAC 地址</td><td id="wan_mac">--</td></tr>
+                    <tr><td>IPv4 地址</td><td id="wan_ip">--</td></tr>
+                    <tr><td>IPv4 网关</td><td id="wan_gw">--</td></tr>
+                    <tr><td>IPv6 出口</td><td id="ipv6_status">--</td></tr>
+                    <tr><td>WAN IPv6 地址</td><td id="wan_ipv6">--</td></tr>
+                    <tr><td>IPv6 默认路由</td><td id="ipv6_gw">--</td></tr>
+                    <tr><td>DNS 模式</td><td id="dns_mode">--</td></tr>
+                    <tr><td>上游 DNS（IPv4）</td><td id="dns_wan4">--</td></tr>
+                    <tr><td>上游 DNS（IPv6）</td><td id="dns_wan6">--</td></tr>
+                </table>
+            </div>
+            <div class="nm-iface-card">
+                <h3 class="nm-iface-title"><span>🏠 LAN 接口</span><span class="badge badge-green">内网</span></h3>
+                <table class="nm-iface-table">
+                    <tr><td>逻辑接口</td><td id="lan_iface">--</td></tr>
+                    <tr><td>成员网口</td><td id="lan_ports">--</td></tr>
+                    <tr><td>MAC 地址</td><td id="lan_mac">--</td></tr>
+                    <tr><td>IPv4 地址</td><td id="lan_ip">--</td></tr>
+                    <tr><td>LAN IPv6 地址</td><td id="lan_ipv6">--</td></tr>
+                    <tr><td>PD 前缀</td><td id="pd_prefix">--</td></tr>
+                    <tr><td>下发 DNS（IPv4）</td><td id="dns_lan4">--</td></tr>
+                    <tr><td>下发 DNS（IPv6）</td><td id="dns_lan6">--</td></tr>
+                </table>
+            </div>
+        </div>
+        <div class="text-muted" style="margin-top:10px;font-size:12px;">
             说明：WAN 的 /64 是运营商通过 DHCPv6（IA_NA）单独分配给拨号接口的地址，PD（IA_PD）是运营商另外委派给内网使用的号段，两者本来就是两套分配，前缀不同段属正常；本页显示接口上的真实地址，不由 PD 推算。
         </div>
-        <h3>DNS</h3>
-        <table class="netmanager-table">
-            <tr><td width="30%">DNS 模式</td><td id="dns_mode">--</td></tr>
-            <tr><td>WAN 上游 DNS（IPv4）</td><td id="dns_wan4" style="word-break:break-all;">--</td></tr>
-            <tr><td>WAN 上游 DNS（IPv6）</td><td id="dns_wan6" style="word-break:break-all;">--</td></tr>
-            <tr><td>LAN 下发 DNS（IPv4）</td><td id="dns_lan4" style="word-break:break-all;">--</td></tr>
-            <tr><td>LAN 下发 DNS（IPv6）</td><td id="dns_lan6" style="word-break:break-all;">--</td></tr>
+
+        <h3>物理网口</h3>
+        <div class="nm-table-wrap">
+        <table class="netmanager-table" id="phy_table">
+            <thead><tr><th>网口</th><th>角色</th><th>链路</th><th>速率</th><th>MAC 地址</th></tr></thead>
+            <tbody id="phy_tbody"><tr><td colspan="5" class="empty-state">加载中...</td></tr></tbody>
         </table>
+        </div>
+
+        <h3>系统信息</h3>
+        <table class="netmanager-table">
+            <tr><td width="30%">运行时间</td><td id="uptime">--</td></tr>
+            <tr><td>系统负载</td><td id="load">--</td></tr>
+            <tr><td>默认转发目标</td><td id="default_target">--</td></tr>
+        </table>
+
         <h3>快捷操作</h3>
         <div class="netmanager-toolbar">
             <button class="btn btn-primary" onclick="fwAction('reload')">重载防火墙</button>
@@ -80,6 +117,27 @@
 </div>
 <script>
 const API_URL = '<%=luci.dispatcher.build_url("admin/netmanager/api")%>';
+function renderPhyPorts(raw) {
+    const tbody = document.getElementById('phy_tbody');
+    if (!tbody) return;
+    const rows = (raw || '').split(';').filter(Boolean);
+    if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state">未检测到物理网口</td></tr>';
+        return;
+    }
+    let html = '';
+    rows.forEach(item => {
+        const p = item.split('|');
+        if (p.length < 5) return;
+        const roleCls = p[1] === 'WAN' ? 'badge-blue' : (p[1] === 'LAN' ? 'badge-green' : 'badge-gray');
+        const linkCls = p[2] === '已连接' ? 'badge-green' : 'badge-red';
+        html += `<tr><td><b>${escapeHtml(p[0])}</b></td><td><span class="badge ${roleCls}">${escapeHtml(p[1])}</span></td>`
+            + `<td><span class="badge ${linkCls}">${escapeHtml(p[2])}</span></td>`
+            + `<td>${escapeHtml(p[3])}</td><td>${escapeHtml(p[4])}</td></tr>`;
+    });
+    const out = html || '<tr><td colspan="5" class="empty-state">未检测到物理网口</td></tr>';
+    if (tbody.innerHTML !== out) tbody.innerHTML = out;
+}
 function loadOverview() {
     nmFetch({
         method: 'POST',
@@ -92,6 +150,10 @@ function loadOverview() {
                 const idx = line.indexOf('=');
                 const key = line.substring(0, idx);
                 const value = line.substring(idx + 1);
+                if (key === 'PHY_PORTS') {
+                    renderPhyPorts(value);
+                    return;
+                }
                 const el = document.getElementById(key.toLowerCase());
                 if (el) {
                     if (key === 'FW_STATUS') {
