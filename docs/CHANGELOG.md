@@ -7,6 +7,17 @@
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
 
+### v1.9.7 (2026-12-19)
+
+> 主题：修复「范围端口转发不是逐端口对应」——Linux 内核 `dnat to ip:a-b` 会把范围内所有外部端口都转到目标范围的第一个可用端口，现改为逐端口一一对应。
+
+- **根因核实**：`nf_nat` 的端口范围 DNAT 不做偏移映射，而是选目标范围的第一个可用端口；隔离 netns 实测 `51115-51117 → 21115-21117` 三条连接在 conntrack 中目标端口全部是 21115（IPv4 / IPv6 同理）。
+- **范围→范围按顺序逐端口拆分**：`port_add` / `port_edit` 新增 `nm_port_plan` 规划，把 `51115-51117→21115-21117` 展开为 `51115→21115`、`51116→21116`、`51117→21117` 三条独立 DNAT（IPv4 / IPv6 对称），v6track 锚点同步按端口登记。
+- **同范围 / 单端口场景纠正**：外部=内部范围不再写 `dest_port=同范围`（旧写法同样会全转到首端口），改为不写 `dest_port` 保留各端口原号；范围→单端口保持单条；外部单端口却填内部端口范围、或两个范围长度不一致时直接报错拒绝，不再写入坏规则。
+- **存量规则自愈迁移**：新增 `nm_migrate_range_forwards`（`port_list` / `port_add` / `port_edit` / `port_sync_v6` 触发，cron 每 10 分钟兜底），自动拆分旧的「范围→范围」redirect，并迁移 v6track 锚点、清理旧 `Allow-IPv6-<范围>` 残留。
+- **澄清 666→555 在「IPv6 端口放行」列表没有条目**：带端口翻译的映射（外部≠内部）由 fw4 内建 `ct status dnat accept` 自动放行（隔离 netns 实测通过），不会在直连放行区生成配套规则，属正常现象；端口转发页已补充文案说明。
+- **测试**：`tests/shell-unit.sh` 新增 `nm_port_plan` 6 项用例；模拟 UCI 全链路验证迁移 / 新增 / 编辑 / 非法输入不改配置；路由器部署后核对 fw4 / nft 规则与存量条目迁移结果。
+
 ### v1.9.6 (2026-12-06)
 
 > 主题：修复「重启后订阅不自动恢复、一直瘫到手动启用」——给订阅规则加高频自愈兜底，且严格跟随开关、保证随时关得掉。
@@ -30,12 +41,3 @@
 - **防火墙规则族同样校验（审查 L1 / L2）**：`rule_add` / `rule_edit` 校验动作、协议、IP 版本、端口、区域名；索引必须是数字且节点存在，未命名规则也能删（此前按 name 判断存在性，未命名规则删不掉，`idx` 传错还会误操作别的规则）。
 - **日志与统计参数收紧（审查 L3 / L5 / L4）**：`ssh_log` / `access_log` 的条数参数强制纯数字并加引号（此前非法值会被 `tail`/`head` 当选项或文件名）；LAN 网段改为按真实掩码计算（`/16`、`/25` 等非 `/24` 网段不再误判归属，静态 IP 绑定校验与入站连接统计同步修正）；日志过滤与备份/恢复工作目录改用 `mktemp`，不再使用可预测的 `/tmp` 固定名。
 - **回归基线入仓**：新增 `tests/`——`shell-unit.sh`（后端校验器 30+ 用例）、`regress-dns.lua`（页签/单按钮/rmempty 13 项）、`smoke-render.lua`（视图无头渲染）、`run.sh`（一键串跑）。全部只读：不写 UCI、不 reload 防火墙，可在生产路由器直接跑。
-
-### v1.9.4 (2026-12-01)
-- **修复页签栏左侧多出一排空白灰框**：v1.9.3 补载 `ui.js` 后，LuCI 的 `L.ui.tabs.init()` 会扫描页面所有 `[data-tab]` 元素当作 CBI 页签面板；页签按钮当时用了 `data-tab`，于是被自动生成一条 `ul.cbi-tabmenu`（5 个 `li`，标题取 `data-tab-title` 为空 → 5 个空白灰块）。改用 `data-pane`（与 IP过滤页一致）后不再被 ui.js 接管。真机无头渲染 + ui.tabs 逻辑复现：旧版生成 1 条 5 项空菜单，新版 0 条。
-- **真正只留一个应用入口**：删除 DoH 节内独立「应用设置」按钮（它只提交 dnssettings + doh_apply，是总「应用配置」的子集），相关文案改为指向页面右上方「应用配置」；全页仅页签栏一个总应用按钮。
-- **修复「导入备份」形同空转**：导入生成 `netmanager-imported-*.tar.gz`，但 `backup_list` 只列 `netmanager-full-*`、`backup_restore`/`backup_delete` 白名单也不含 imported，导致导入后既看不到也恢复/删不掉。三处统一白名单，列表区分「导入」徽标；导入补成员路径预检与同秒防覆盖。
-- **备份批量清理不再误删导入包**：`backup_prune` 原用 `netmanager-*` 通配，会把导入包一并删除；改为只清自建备份，并校验保留数为非负整数。
-- **性能与健壮性**：运行时 DNS 面板的 4 次 `uci get` + 1 次 `cat` 合并为单次 shell 调用（每次渲染少起 4 个进程）；默认值补齐后 `reload` 本 Map cursor，避免首装/升级首屏读到旧快照；补齐值加安全字符集校验，防止 `network` 现值含引号时拼进 shell 被截断。
-- **版本号不再写死**：`tools/bump_version.py` 同步 `istore/app-meta/Makefile` 的 `PKG_VERSION`（此前长期停在 1.8.14）。
-- **真机实测**：导入→列表可见→恢复→删除闭环通过；`backup_prune` 保留导入包；非法文件名/路径穿越被拒；CBI 冒烟展示项与按钮 nil 提交 `uci delete` 调用 0 次；页签模板渲染 5 个 `data-pane`、0 个 `data-tab`；恢复后 DoH/黑白名单/nft/cron/解析全部正常。

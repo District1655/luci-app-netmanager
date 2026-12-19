@@ -33,6 +33,7 @@
                 <button class="btn btn-success btn-sm" onclick="addPortForward()">添加</button>
             </div>
             <div class="text-muted" style="margin-top:6px;">默认目标IP: <span id="default_target_display">加载中...</span> | 可在「设置」中修改</div>
+            <div class="text-muted" style="margin-top:4px;">端口范围转范围按顺序逐端口对应（如 51115-51117 → 21115-21117 会拆成 51115→21115、51116→21116、51117→21117 三条映射）；外部与内部填相同范围则保留各端口原号。</div>
         </div>
         <!-- 编辑表单（默认隐藏） -->
         <div class="netmanager-form" id="edit_form" style="display:none;border-left:3px solid #f0ad4e;">
@@ -73,6 +74,7 @@
             与 IPv4 对称：外部端口映射到内网主机的 IPv6 地址（ipv6:port）。目标填 IPv4 时自动解析该主机当前公网 IPv6，
             并登记「跟踪锚点」，运营商前缀变化时自动跟随。添加无翻译端口（外部=内部）的 IPv6 映射时，会在下方
             「IPv6 端口放行」区同步生成配套 Allow-IPv6 直连放行规则（随映射自动增删与前缀跟随），无需手动维护。
+            带端口翻译的映射（外部≠内部，如 666→555）由 DNAT 自动放行（ct status dnat accept），不会在下方生成放行规则，属正常现象。
             <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
         </div>
         <table class="netmanager-table" id="ipv6dnat_table">

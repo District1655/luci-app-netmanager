@@ -8,7 +8,7 @@
 ### 5.1 files/usr/sbin/netmanager
 
 - **用途**：后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载）
-- **规模**：5460 行
+- **规模**：5658 行
 - **维护要点**：单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1
 
 ```bash
@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.6"
+PLUGIN_VERSION="1.9.7"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -107,6 +107,45 @@ nm_valid_port_spec() {
     [ "$a" -ge 1 ] 2>/dev/null && [ "$a" -le 65535 ] 2>/dev/null || return 1
     [ "$b" -ge 1 ] 2>/dev/null && [ "$b" -le 65535 ] 2>/dev/null || return 1
     [ "$a" -le "$b" ] 2>/dev/null || return 1
+    return 0
+}
+
+# 【v1.9.7】端口映射计划：把「外部端口 / 内部端口」规格展开为实际要下发的 DNAT 规则。
+# 背景：Linux 内核 nat 的端口范围 DNAT（dnat to ip:a-b）不是按偏移一一对应，
+#       而是把所有外部端口都映射到范围里的「第一个可用端口」（实测 51115-51117
+#       全部转到 21115，甚至 5000-5010→5000-5010 也会全转到 5000）。
+#       因此：范围→范围必须拆成逐端口规则；同范围则完全不写 dest_port（保留原端口）。
+# 输出（stdout，每行一条）：
+#   single <外部> <内部>   单条 redirect（单端口，或 外部范围→单个内部端口）
+#   identity <外部范围>    外部=内部范围：redirect 不写 dest_port，DNAT 保留原端口
+#   pair <外部> <内部>     逐端口一一对应的单端口 redirect
+# 返回：0 成功；1 外部单端口却映射内部端口范围；2 两个范围长度不一致
+nm_port_plan() {
+    local p="$1" d="$2" pa pb da db hasp=0 hasd=0 i n
+    [ -z "$p" ] || [ -z "$d" ] && return 1
+    case "$p" in *-*) hasp=1 ;; esac
+    case "$d" in *-*) hasd=1 ;; esac
+    if [ "$hasp" = "0" ]; then
+        [ "$hasd" = "1" ] && return 1
+        echo "single $p $d"
+        return 0
+    fi
+    pa="${p%%-*}"; pb="${p#*-}"
+    if [ "$hasd" = "0" ]; then
+        echo "single $p $d"
+        return 0
+    fi
+    da="${d%%-*}"; db="${d#*-}"
+    if [ "$pa" = "$da" ] && [ "$pb" = "$db" ]; then
+        echo "identity $p"
+        return 0
+    fi
+    [ $((pb - pa)) -eq $((db - da)) ] || return 2
+    i=0; n=$((pb - pa))
+    while [ "$i" -le "$n" ]; do
+        echo "pair $((pa + i)) $((da + i))"
+        i=$((i + 1))
+    done
     return 0
 }
 
@@ -533,6 +572,8 @@ cmd_overview() {
 # ========== 2. 端口转发列表 ==========
 cmd_port_list() {
     load_config
+    # 【v1.9.7】打开页面时顺手自愈旧版"范围→范围"单条转发（会按端口拆分）
+    nm_migrate_range_forwards 1
     write_log "DEBUG" "port_list: 开始加载端口转发列表"
     echo "===PORT_FORWARD_LIST==="
     echo "DEFAULT_TARGET=$DEFAULT_TARGET"
@@ -851,6 +892,202 @@ v6_remove_allow_rule() {
     done
 }
 
+# ========== 端口映射辅助（v1.9.7 范围端口逐端口对应）==========
+# 设置/更新 IPv6 跟踪锚点（幂等）；$4 可选 enabled（默认 1）
+nm_v6track_set() {
+    local _vp="$1" _vr="$2" _va="${3:-}" _ve="${4:-1}" _vi=0 _vsec=""
+    while uci -q get "netmanager.@v6track[$_vi]" >/dev/null 2>&1; do
+        if [ "$(uci -q get "netmanager.@v6track[$_vi].port")" = "$_vp" ] && \
+           [ "$(uci -q get "netmanager.@v6track[$_vi].proto")" = "$_vr" ]; then
+            _vsec="@v6track[$_vi]"; break
+        fi
+        _vi=$((_vi+1))
+    done
+    [ -z "$_vsec" ] && { uci add netmanager v6track >/dev/null; _vsec="@v6track[-1]"; }
+    uci set "netmanager.$_vsec.port=$_vp"
+    uci set "netmanager.$_vsec.proto=$_vr"
+    uci set "netmanager.$_vsec.anchor=$_va"
+    uci set "netmanager.$_vsec.enabled=$_ve"
+}
+
+# 是否已存在同族、同 src_dport、同协议的 redirect（$1=v4|v6 $2=外部端口 $3=协议）
+nm_redirect_exists() {
+    local wf="$1" wsp="$2" wpr="$3" wi=0 wfam wsp2 wpr2
+    while uci -q get "firewall.@redirect[$wi]" >/dev/null 2>&1; do
+        wfam=$(uci -q get "firewall.@redirect[$wi].family")
+        wsp2=$(uci -q get "firewall.@redirect[$wi].src_dport")
+        wpr2=$(uci -q get "firewall.@redirect[$wi].proto")
+        if [ "$wsp2" = "$wsp" ] && proto_match "$wpr2" "$wpr"; then
+            if { [ "$wf" = "v6" ] && [ "$wfam" = "ipv6" ]; } || \
+               { [ "$wf" != "v6" ] && [ "$wfam" != "ipv6" ]; }; then
+                return 0
+            fi
+        fi
+        wi=$((wi+1))
+    done
+    return 1
+}
+
+# 修复旧的「同范围映射」条目：旧版写入 dest_port=同范围，内核会全部转到首端口。
+# 去掉 dest_port 后 DNAT 只改目标 IP、保留原目的端口。返回 0=有修复，1=无。
+nm_redirect_fix_identity() {
+    local wf="$1" wsp="$2" wpr="$3" wi=0 wfam wsp2 wpr2 wdp fixed=1
+    while uci -q get "firewall.@redirect[$wi]" >/dev/null 2>&1; do
+        wfam=$(uci -q get "firewall.@redirect[$wi].family")
+        wsp2=$(uci -q get "firewall.@redirect[$wi].src_dport")
+        wpr2=$(uci -q get "firewall.@redirect[$wi].proto")
+        wdp=$(uci -q get "firewall.@redirect[$wi].dest_port")
+        if [ "$wsp2" = "$wsp" ] && [ "$wdp" = "$wsp" ] && proto_match "$wpr2" "$wpr"; then
+            if { [ "$wf" = "v6" ] && [ "$wfam" = "ipv6" ]; } || \
+               { [ "$wf" != "v6" ] && [ "$wfam" != "ipv6" ]; }; then
+                uci delete "firewall.@redirect[$wi].dest_port"
+                fixed=0
+            fi
+        fi
+        wi=$((wi+1))
+    done
+    return $fixed
+}
+
+# 新建单条 IPv4 redirect；$2 为空=不写 dest_port（保留原端口）；$5 可选 enabled
+nm_create_redirect_v4() {
+    local csp="$1" cdp="${2:-}" cpr="$3" ctg="$4" cen="${5:-}"
+    uci add firewall redirect >/dev/null
+    uci set firewall.@redirect[-1].name="Forward-${csp}-${cpr}"
+    uci set firewall.@redirect[-1].src="wan"
+    uci set firewall.@redirect[-1].proto="$cpr"
+    uci set firewall.@redirect[-1].src_dport="$csp"
+    uci set firewall.@redirect[-1].dest="lan"
+    uci set firewall.@redirect[-1].dest_ip="$ctg"
+    [ -n "$cdp" ] && uci set firewall.@redirect[-1].dest_port="$cdp"
+    uci set firewall.@redirect[-1].target="DNAT"
+    [ "$cen" = "0" ] && uci set firewall.@redirect[-1].enabled="0"
+    info "IPv4 DNAT: $csp/$cpr -> $ctg:${cdp:-$csp}"
+}
+
+# 新建单条 IPv6 redirect；$2 为空=不写 dest_port；$5 跟踪锚点（空=不跟踪）；
+# $6=Allow-IPv6 规则比较用的内部端口（identity 时传外部端口）；$7 可选 enabled
+nm_create_redirect_v6() {
+    local csp="$1" cdp="${2:-}" cpr="$3" ctg="$4" canchor="${5:-}" callowdp="${6:-}" cen="${7:-}"
+    uci add firewall redirect >/dev/null
+    uci set firewall.@redirect[-1].name="Forward-v6-${csp}-${cpr}"
+    uci set firewall.@redirect[-1].src="wan"
+    uci set firewall.@redirect[-1].proto="$cpr"
+    uci set firewall.@redirect[-1].src_dport="$csp"
+    uci set firewall.@redirect[-1].dest="lan"
+    uci set firewall.@redirect[-1].dest_ip="$ctg"
+    [ -n "$cdp" ] && uci set firewall.@redirect[-1].dest_port="$cdp"
+    uci set firewall.@redirect[-1].family="ipv6"
+    uci set firewall.@redirect[-1].target="DNAT"
+    [ "$cen" = "0" ] && uci set firewall.@redirect[-1].enabled="0"
+    info "IPv6 DNAT: $csp/$cpr -> [$ctg]:${cdp:-$csp}"
+    [ -n "$canchor" ] && nm_v6track_set "$csp" "$cpr" "$canchor"
+    v6_ensure_allow_rule "$csp" "$cpr" "$ctg" "${callowdp:-$csp}"
+}
+
+# 【v1.9.7】存量范围转发自愈迁移（幂等）
+# 旧版把「范围→范围」写成单条 redirect，实测内核会全部转到首端口，端口不通。
+# 扫描所有 redirect：同范围→去掉 dest_port；等长范围→拆成逐端口 redirect，
+# 并把 v6track 锚点、Allow-IPv6 规则一并迁移。有改动时自行 commit + reload。
+nm_migrate_range_forwards() {
+    local mq="${1:-0}" mi=0 msp mdp mfam mpr mtg men mplan mrc mkind
+    local mchanged=0 psp pdp mpcount
+    local mtr_anchor mtr_en mtr_idx mti mtp mtr
+    local mcand="" pkind
+    while uci -q get "firewall.@redirect[$mi]" >/dev/null 2>&1; do
+        msp=$(uci -q get "firewall.@redirect[$mi].src_dport")
+        mdp=$(uci -q get "firewall.@redirect[$mi].dest_port")
+        case "$msp" in
+            *-*) case "$mdp" in *-*) mcand="$mcand $mi" ;; esac ;;
+        esac
+        mi=$((mi+1))
+    done
+    [ -z "$mcand" ] && return 0
+    for mi in $mcand; do
+        msp=$(uci -q get "firewall.@redirect[$mi].src_dport")
+        mdp=$(uci -q get "firewall.@redirect[$mi].dest_port")
+        mfam=$(uci -q get "firewall.@redirect[$mi].family")
+        mpr=$(uci -q get "firewall.@redirect[$mi].proto"); mpr="${mpr:-tcp}"
+        mtg=$(uci -q get "firewall.@redirect[$mi].dest_ip")
+        men=$(uci -q get "firewall.@redirect[$mi].enabled")
+        mplan=$(nm_port_plan "$msp" "$mdp"); mrc=$?
+        if [ "$mrc" != "0" ]; then
+            warn "范围转发 $msp -> $mdp 长度不一致，无法自动拆分，请手动调整"
+            continue
+        fi
+        mkind=$(printf '%s\n' "$mplan" | head -n 1)
+        case "$mkind" in
+            identity*)
+                uci delete "firewall.@redirect[$mi].dest_port"
+                [ "$mfam" = "ipv6" ] && v6_ensure_allow_rule "$msp" "$mpr" "$mtg" "$msp"
+                info "范围迁移: $msp 同范围映射改为保留原端口"
+                mchanged=$((mchanged+1))
+                ;;
+            pair*)
+                mtr_idx=""; mtr_anchor=""; mtr_en="1"
+                if [ "$mfam" = "ipv6" ]; then
+                    mti=0
+                    while uci -q get "netmanager.@v6track[$mti]" >/dev/null 2>&1; do
+                        mtp=$(uci -q get "netmanager.@v6track[$mti].port")
+                        mtr=$(uci -q get "netmanager.@v6track[$mti].proto")
+                        if [ "$mtp" = "$msp" ] && { [ "$mtr" = "$mpr" ] || proto_match "$mtr" "$mpr"; }; then
+                            mtr_anchor=$(uci -q get "netmanager.@v6track[$mti].anchor")
+                            mtr_en=$(uci -q get "netmanager.@v6track[$mti].enabled")
+                            [ -z "$mtr_en" ] && mtr_en="1"
+                            mtr_idx="$mti"
+                            break
+                        fi
+                        mti=$((mti+1))
+                    done
+                fi
+                mpcount=0
+                while read -r pkind psp pdp; do
+                    [ -z "$pkind" ] && continue
+                    if [ "$mpcount" = "0" ]; then
+                        if [ "$mfam" = "ipv6" ]; then
+                            uci set "firewall.@redirect[$mi].name=Forward-v6-${psp}-${mpr}"
+                        else
+                            uci set "firewall.@redirect[$mi].name=Forward-${psp}-${mpr}"
+                        fi
+                        uci set "firewall.@redirect[$mi].src_dport=$psp"
+                        uci set "firewall.@redirect[$mi].dest_port=$pdp"
+                    else
+                        if [ "$mfam" = "ipv6" ]; then
+                            nm_create_redirect_v6 "$psp" "$pdp" "$mpr" "$mtg" "" "$pdp" "$men"
+                        else
+                            nm_create_redirect_v4 "$psp" "$pdp" "$mpr" "$mtg" "$men"
+                        fi
+                    fi
+                    if [ "$mfam" = "ipv6" ]; then
+                        if [ -n "$mtr_idx" ] && [ -n "$mtr_anchor" ]; then
+                            nm_v6track_set "$psp" "$mpr" "$mtr_anchor" "$mtr_en"
+                        fi
+                        v6_ensure_allow_rule "$psp" "$mpr" "$mtg" "$pdp"
+                    fi
+                    info "范围迁移: $msp -> $mdp 拆分为 $psp -> $pdp"
+                    mpcount=$((mpcount+1))
+                done <<EOF
+$mplan
+EOF
+                if [ "$mfam" = "ipv6" ]; then
+                    [ -n "$mtr_idx" ] && uci delete "netmanager.@v6track[$mtr_idx]"
+                    v6_remove_allow_rule "$msp" ""
+                fi
+                mchanged=$((mchanged+1))
+                ;;
+        esac
+    done
+    if [ "$mchanged" -gt 0 ]; then
+        uci commit firewall
+        uci commit netmanager 2>/dev/null
+        rm -f /tmp/.uci/firewall 2>/dev/null
+        /etc/init.d/firewall reload >/dev/null 2>&1
+        rm -f /tmp/.netmanager_nft_fw4 /tmp/.netmanager_nft_fw4.ts /tmp/.netmanager_nft_dstnat /tmp/.netmanager_nft_dstnat.ts 2>/dev/null
+        [ "$mq" = "1" ] || info "已迁移 $mchanged 条范围端口转发（按端口一一对应拆分）"
+    fi
+    return 0
+}
+
 # ========== 3. 添加端口转发 ==========
 cmd_port_add() {
     port="$1"; proto="$2"; target="$3"; ipver="$4"; dport="$5"
@@ -894,99 +1131,84 @@ cmd_port_add() {
     esac
     nm_valid_target "$target" || { error "目标地址无效: $target（应为 IPv4/IPv6 地址，或主机名/MAC 锚点）"; exit 1; }
 
+    # 【v1.9.7】先套用存量范围迁移，避免旧范围规则与新拆分规则并存
+    nm_migrate_range_forwards 1
+
+    # 规划端口映射（v1.9.7）：非法组合在写 UCI 前直接报错
+    plan=$(nm_port_plan "$port" "$dport"); prc=$?
+    if [ "$prc" = "1" ]; then
+        error "外部端口 $port 为单个端口时，内部端口不能填端口范围 $dport"; exit 1
+    elif [ "$prc" = "2" ]; then
+        error "外部端口范围 $port 与内部端口范围 $dport 长度不一致，无法按顺序一一对应"; exit 1
+    elif [ "$prc" != "0" ]; then
+        error "端口映射规划失败: $port -> $dport"; exit 1
+    fi
+
+    # 协议展开（both/tcpudp → tcp udp；每个协议一条独立 redirect）
+    proto_list=$(echo "$proto" | sed 's/both/tcp udp/; s/tcpudp/tcp udp/')
+
     if [ "$ipver" = "v4" ] || [ "$ipver" = "both" ]; then
-        for p in $(echo "$proto" | sed 's/both/tcp udp/'); do
-            exists=0; idx=0
-            while true; do
-                uci -q get "firewall.@redirect[$idx]" >/dev/null 2>&1 || break
-                sp=$(uci get firewall.@redirect[$idx].src_dport 2>/dev/null)
-                pr=$(uci get firewall.@redirect[$idx].proto 2>/dev/null)
-                if [ "$sp" = "$port" ] && proto_match "$pr" "$p"; then exists=1; fi
-                idx=$((idx+1))
-            done
-            if [ $exists -eq 0 ]; then
-                uci add firewall redirect > /dev/null
-                uci set firewall.@redirect[-1].name="Forward-${port}-${p}"
-                uci set firewall.@redirect[-1].src="wan"
-                uci set firewall.@redirect[-1].proto="$p"
-                uci set firewall.@redirect[-1].src_dport="$port"
-                uci set firewall.@redirect[-1].dest="lan"
-                uci set firewall.@redirect[-1].dest_ip="$target"
-                uci set firewall.@redirect[-1].dest_port="$dport"
-                uci set firewall.@redirect[-1].target="DNAT"
-                info "IPv4 DNAT: $port/$p -> $target:$dport"
-            else
-                warn "IPv4已存在: $port/$p"
-            fi
+        for p in $proto_list; do
+            while read -r kind psp pdp; do
+                [ -z "$kind" ] && continue
+                case "$kind" in
+                    identity) sp="$psp"; dp=""; allowdp="$psp" ;;
+                    *)        sp="$psp"; dp="$pdp"; allowdp="$pdp" ;;
+                esac
+                if nm_redirect_exists v4 "$sp" "$p"; then
+                    if [ "$kind" = "identity" ] && nm_redirect_fix_identity v4 "$sp" "$p"; then
+                        info "IPv4 同范围映射已修正为保留原端口: $sp/$p"
+                    fi
+                    warn "IPv4已存在: $sp/$p"
+                else
+                    nm_create_redirect_v4 "$sp" "$dp" "$p" "$target"
+                fi
+            done <<EOF
+$plan
+EOF
         done
     fi
 
     if [ "$ipver" = "v6" ] || [ "$ipver" = "both" ]; then
-        for p in $(echo "$proto" | sed 's/both/tcp udp/'); do
-            exists=0; idx=0
-            while true; do
-                uci -q get "firewall.@redirect[$idx]" >/dev/null 2>&1 || break
-                fam=$(uci get firewall.@redirect[$idx].family 2>/dev/null)
-                sp=$(uci get firewall.@redirect[$idx].src_dport 2>/dev/null)
-                pr=$(uci get firewall.@redirect[$idx].proto 2>/dev/null)
-                if [ "$fam" = "ipv6" ] && [ "$sp" = "$port" ] && proto_match "$pr" "$p"; then exists=1; fi
-                idx=$((idx+1))
-            done
-            if [ $exists -eq 0 ]; then
-                # v1.8.10：IPv6 与 IPv4 对称，创建 DNAT 端口映射（redirect family=ipv6）。
-                # v1.8.12：仅无翻译端口（外部=内部）配套创建 Allow-IPv6 直连放行规则
-                # （见 v6_ensure_allow_rule）；翻译端口由 DNAT + ct status dnat accept
-                # 放行，不再生成（避免内部端口暴露公网直连）。
-                # dest_ip 必须是 IPv6 地址：传入 IPv6 直用；传入 IPv4/留空默认目标时
-                # 按该主机解析当前公网 IPv6（SLAAC 优先），并登记跟踪锚点跟随前缀变化。
-                v6_target=""
-                case "$target" in
-                    *:*) v6_target="$target" ;;
-                    *)
-                        v6_target=$(v6_resolve_target "$target")
-                        if [ -n "$v6_target" ]; then
-                            info "目标 $target 解析为 IPv6: $v6_target"
-                            # 登记跟踪锚点（前缀变更时 port_sync_v6 自动改写 dest_ip）
-                            _ti=0; _tfound=0
-                            while uci -q get "netmanager.@v6track[$_ti]" >/dev/null 2>&1; do
-                                if [ "$(uci -q get netmanager.@v6track[$_ti].port)" = "$port" ] && \
-                                   [ "$(uci -q get netmanager.@v6track[$_ti].proto)" = "$p" ]; then
-                                    _tfound=1; break
-                                fi
-                                _ti=$((_ti+1))
-                            done
-                            if [ $_tfound -eq 0 ]; then
-                                uci add netmanager v6track >/dev/null
-                                uci set netmanager.@v6track[-1].port="$port"
-                                uci set netmanager.@v6track[-1].proto="$p"
-                                uci set netmanager.@v6track[-1].anchor="$target"
-                                uci set netmanager.@v6track[-1].enabled='1'
-                                uci commit netmanager
-                            fi
+        # v1.8.10：IPv6 与 IPv4 对称，创建 DNAT 端口映射（redirect family=ipv6）。
+        # dest_ip 必须是 IPv6 地址：传入 IPv6 直用；传入 IPv4/留空默认目标时
+        # 按该主机解析当前公网 IPv6（SLAAC 优先），并登记跟踪锚点跟随前缀变化。
+        v6_target=""; anchor=""
+        case "$target" in
+            *:*) v6_target="$target" ;;
+            *)
+                anchor="$target"
+                v6_target=$(v6_resolve_target "$target")
+                [ -n "$v6_target" ] && info "目标 $target 解析为 IPv6: $v6_target"
+                ;;
+        esac
+        if [ -z "$v6_target" ]; then
+            error "IPv6映射创建失败: 无法解析 $target 的公网 IPv6（DNAT 必须有目标地址，请确认主机在线且已获取 IPv6，或直接填写 IPv6 地址）"
+        else
+            for p in $proto_list; do
+                while read -r kind psp pdp; do
+                    [ -z "$kind" ] && continue
+                    case "$kind" in
+                        identity) sp="$psp"; dp=""; allowdp="$psp" ;;
+                        *)        sp="$psp"; dp="$pdp"; allowdp="$pdp" ;;
+                    esac
+                    if nm_redirect_exists v6 "$sp" "$p"; then
+                        if [ "$kind" = "identity" ] && nm_redirect_fix_identity v6 "$sp" "$p"; then
+                            info "IPv6 同范围映射已修正为保留原端口: $sp/$p"
+                            v6_ensure_allow_rule "$sp" "$p" "$v6_target" "$sp"
                         fi
-                        ;;
-                esac
-                if [ -z "$v6_target" ]; then
-                    error "IPv6映射创建失败: 无法解析 $target 的公网 IPv6（DNAT 必须有目标地址，请确认主机在线且已获取 IPv6，或直接填写 IPv6 地址）"
-                    continue
-                fi
-                uci add firewall redirect > /dev/null
-                uci set firewall.@redirect[-1].name="Forward-v6-${port}-${p}"
-                uci set firewall.@redirect[-1].src="wan"
-                uci set firewall.@redirect[-1].proto="$p"
-                uci set firewall.@redirect[-1].src_dport="$port"
-                uci set firewall.@redirect[-1].dest="lan"
-                uci set firewall.@redirect[-1].dest_ip="$v6_target"
-                uci set firewall.@redirect[-1].dest_port="$dport"
-                uci set firewall.@redirect[-1].family="ipv6"
-                uci set firewall.@redirect[-1].target="DNAT"
-                info "IPv6 DNAT: $port/$p -> [$v6_target]:$dport"
-                # v1.8.12：仅无翻译端口生成配套直连放行规则；翻译端口清理历史残留
-                v6_ensure_allow_rule "$port" "$p" "$v6_target" "$dport"
-            else
-                warn "IPv6映射已存在: $port/$p"
-            fi
-        done
+                        warn "IPv6映射已存在: $sp/$p"
+                    else
+                        # v1.8.12：仅无翻译端口（外部=内部）配套创建 Allow-IPv6 直连放行规则
+                        # （见 v6_ensure_allow_rule）；翻译端口由 DNAT + ct status dnat accept
+                        # 放行，不再生成（避免内部端口暴露公网直连）。
+                        nm_create_redirect_v6 "$sp" "$dp" "$p" "$v6_target" "$anchor" "$allowdp"
+                    fi
+                done <<EOF
+$plan
+EOF
+            done
+        fi
     fi
 
     uci commit firewall
@@ -1061,17 +1283,44 @@ cmd_port_edit() {
     esac
     nm_valid_target "$new_target" || { error "目标地址无效: $new_target（应为 IPv4/IPv6 地址，或主机名/MAC 锚点）"; exit 1; }
 
+    # 【v1.9.7】规划新映射，并在写 UCI 前校验；旧范围规则先自愈迁移
+    plan=$(nm_port_plan "$new_port" "$new_dport"); prc=$?
+    if [ "$prc" = "1" ]; then
+        error "外部端口 $new_port 为单个端口时，内部端口不能填端口范围 $new_dport"; exit 1
+    elif [ "$prc" = "2" ]; then
+        error "外部端口范围 $new_port 与内部端口范围 $new_dport 长度不一致，无法按顺序一一对应"; exit 1
+    elif [ "$prc" != "0" ]; then
+        error "端口映射规划失败: $new_port -> $new_dport"; exit 1
+    fi
+    nm_migrate_range_forwards 1
+
+    # 目标族解析：both=保留原族；v4/v6=切换到指定族
+    want_v6=0
+    case "$new_ipver" in
+        v6) want_v6=1 ;;
+        v4) want_v6=0 ;;
+        *) [ "$old_ipver" = "v6" ] && want_v6=1 ;;
+    esac
+
+    # v6 目标地址解析（IPv6 直用；IPv4/锚点解析当前公网 IPv6）
+    v6_target=""; anchor=""
+    if [ "$want_v6" = "1" ]; then
+        case "$new_target" in
+            *:*) v6_target="$new_target" ;;
+            *)
+                anchor="$new_target"
+                v6_target=$(v6_resolve_target "$new_target")
+                [ -z "$v6_target" ] && { error "无法解析 $new_target 的公网 IPv6，IPv6 映射必须有目标地址（主机需在线且已获取 IPv6，或直接填写 IPv6 地址）"; exit 1; }
+                info "目标 $new_target 解析为 IPv6: $v6_target"
+                ;;
+        esac
+    fi
+
     # 生成要匹配的协议列表（处理 both/tcpudp/空值）
     match_old_protos=""
     case "$old_proto" in
         both|tcpudp) match_old_protos="tcp udp" ;;
         *) match_old_protos="$old_proto" ;;
-    esac
-    # 新协议同样展开（供锚点清理/登记按协议精确匹配）
-    match_new_protos=""
-    case "$new_proto" in
-        both|tcpudp) match_new_protos="tcp udp" ;;
-        *) match_new_protos="$new_proto" ;;
     esac
 
     # v1.8.10：按族定位旧条目（v4/v6 各自独立的 redirect，互不误伤）。
@@ -1094,89 +1343,36 @@ cmd_port_edit() {
         idx=$((idx+1))
     done
     [ -z "$old_idx" ] && { error "未找到旧转发条目: $old_port/$old_proto ($old_ipver)"; exit 1; }
+    old_enabled=$(uci -q get "firewall.@redirect[$old_idx].enabled")
 
-    # v1.8.11：旧条目为 IPv6 时先清掉其配套直连放行规则（端口/协议可能变化），
-    # 若新族仍为 v6 会在下方按新参数重建。
+    # 旧条目清理：v6 先清配套直连放行规则与跟踪锚点，再删旧 redirect
     if [ "$old_ipver" = "v6" ]; then
         v6_remove_allow_rule "$old_port" ""
-    fi
-    # 【v1.9.5】旧锚点一并清理：编辑可能改端口/协议，或把目标改成字面 IPv6。
-    # 残留锚点会被 port_sync_v6 在下一个周期把 dest_ip 改回锚点解析值（静默覆盖用户设定）。
-    # 若新配置仍是"锚点跟踪"，下方 register 分支会按新参数重新登记，不会丢失跟踪能力。
-    if [ "$old_ipver" = "v6" ]; then
         v6_track_remove "$old_port" $match_old_protos
     fi
+    uci delete "firewall.@redirect[$old_idx]"
 
-    # 目标族解析：both=保留原族；v4/v6=切换到指定族
-    want_v6=0
-    case "$new_ipver" in
-        v6) want_v6=1 ;;
-        v4) want_v6=0 ;;
-        *) [ "$old_ipver" = "v6" ] && want_v6=1 ;;
-    esac
-
-    # v6 目标地址解析（IPv6 直用；IPv4/锚点解析当前公网 IPv6）
-    v6_target=""
-    if [ "$want_v6" = "1" ]; then
-        case "$new_target" in
-            *:*) v6_target="$new_target" ;;
-            *)
-                v6_target=$(v6_resolve_target "$new_target")
-                [ -z "$v6_target" ] && { error "无法解析 $new_target 的公网 IPv6，IPv6 映射必须有目标地址（主机需在线且已获取 IPv6，或直接填写 IPv6 地址）"; exit 1; }
-                info "目标 $new_target 解析为 IPv6: $v6_target"
-                ;;
+    # 按映射计划重建（范围→范围会拆成逐端口多条）
+    while read -r kind psp pdp; do
+        [ -z "$kind" ] && continue
+        case "$kind" in
+            identity) sp="$psp"; dp=""; allowdp="$psp" ;;
+            *)        sp="$psp"; dp="$pdp"; allowdp="$pdp" ;;
         esac
-    fi
-
-    if [ "$want_v6" = "1" ]; then
-        uci set firewall.@redirect[$old_idx].name="Forward-v6-${new_port}-${new_proto}"
-        uci set firewall.@redirect[$old_idx].family="ipv6"
-        uci set firewall.@redirect[$old_idx].dest_ip="$v6_target"
-        # 登记/更新跟踪锚点（目标为 IPv4 锚点时）
-        case "$new_target" in
-            *:*) 
-                # 【v1.9.5】目标改为字面 IPv6：不跟踪，同时清掉新端口可能残留的锚点
-                # （否则同步任务会把用户刚填的固定地址改回锚点解析结果）
-                v6_track_remove "$new_port" $match_new_protos
-                ;;
-            *)
-                _ti=0; _tsec=""
-                while uci -q get "netmanager.@v6track[$_ti]" >/dev/null 2>&1; do
-                    if [ "$(uci -q get netmanager.@v6track[$_ti].port)" = "$new_port" ] && \
-                       [ "$(uci -q get netmanager.@v6track[$_ti].proto)" = "$new_proto" ]; then
-                        _tsec="@v6track[$_ti]"; break
-                    fi
-                    _ti=$((_ti+1))
-                done
-                [ -z "$_tsec" ] && { uci add netmanager v6track >/dev/null; _tsec="@v6track[-1]"; }
-                uci set "netmanager.$_tsec.port=$new_port"
-                uci set "netmanager.$_tsec.proto=$new_proto"
-                uci set "netmanager.$_tsec.anchor=$new_target"
-                uci set "netmanager.$_tsec.enabled=1"
-                uci commit netmanager
-                ;;
-        esac
-        # v1.8.11：按新参数重建配套直连放行规则（dest_port 用新内部端口）
-        v6_ensure_allow_rule "$new_port" "$new_proto" "$v6_target" "$new_dport"
-    else
-        uci set firewall.@redirect[$old_idx].name="Forward-${new_port}"
-        uci delete firewall.@redirect[$old_idx].family 2>/dev/null
-        uci set firewall.@redirect[$old_idx].dest_ip="$new_target"
-    fi
-    uci set firewall.@redirect[$old_idx].src="wan"
-    uci set firewall.@redirect[$old_idx].dest="lan"
-    uci set firewall.@redirect[$old_idx].proto="$new_proto"
-    uci set firewall.@redirect[$old_idx].src_dport="$new_port"
-    uci set firewall.@redirect[$old_idx].dest_port="$new_dport"
-    uci set firewall.@redirect[$old_idx].target="DNAT"
+        if [ "$want_v6" = "1" ]; then
+            if [ -n "$anchor" ]; then
+                nm_v6track_set "$sp" "$new_proto" "$anchor"
+            else
+                v6_track_remove "$sp" "$new_proto"
+            fi
+            nm_create_redirect_v6 "$sp" "$dp" "$new_proto" "$v6_target" "" "$allowdp" "$old_enabled"
+        else
+            nm_create_redirect_v4 "$sp" "$dp" "$new_proto" "$new_target" "$old_enabled"
+        fi
+    done <<EOF
+$plan
+EOF
     info "更新转发($([ "$want_v6" = "1" ] && echo IPv6 || echo IPv4)): 外部$new_port/内部$new_dport -> $([ "$want_v6" = "1" ] && echo "$v6_target" || echo "$new_target")"
-
-    uci commit firewall
-    rm -f /tmp/.uci/firewall 2>/dev/null
-    /etc/init.d/firewall reload > /dev/null 2>&1
-    # 清除 nft 命中数缓存，确保下次 port_list 拿到最新数据
-    rm -f /tmp/.netmanager_nft_fw4 /tmp/.netmanager_nft_fw4.ts /tmp/.netmanager_nft_dstnat /tmp/.netmanager_nft_dstnat.ts 2>/dev/null
-    info "端口转发已更新"
 }
 
 # ========== 5. 删除端口转发 ==========
@@ -1456,6 +1652,8 @@ cmd_port_track_v6() {
 cmd_port_sync_v6() {
     local quiet=0
     [ "$1" = "--quiet" ] && quiet=1
+    # 【v1.9.7】先迁移存量范围→范围转发（不依赖 IPv6 前缀，放前缀检查之前）
+    nm_migrate_range_forwards "$quiet"
     local i port proto anchor enabled resolved idx fam dp pr changed=0 checked=0
     local sp _cprs _ri _rn _rpr _hit _m
     local prefix
@@ -8559,7 +8757,7 @@ setInterval(loadOverview, 30000);
 ### 5.14 files/usr/lib/lua/luci/view/netmanager/port_forward.htm
 
 - **用途**：端口转发管理页：IPv4/IPv6 DNAT 列表 + 「IPv6 端口放行（直连）」区 + 添加/编辑/删除/跟踪
-- **规模**：284 行
+- **规模**：286 行
 - **维护要点**：放行区来源标注（自动配套/自定义）；删除/编辑一律数组下标传参，不传自由文本
 
 ```html
@@ -8598,6 +8796,7 @@ setInterval(loadOverview, 30000);
                 <button class="btn btn-success btn-sm" onclick="addPortForward()">添加</button>
             </div>
             <div class="text-muted" style="margin-top:6px;">默认目标IP: <span id="default_target_display">加载中...</span> | 可在「设置」中修改</div>
+            <div class="text-muted" style="margin-top:4px;">端口范围转范围按顺序逐端口对应（如 51115-51117 → 21115-21117 会拆成 51115→21115、51116→21116、51117→21117 三条映射）；外部与内部填相同范围则保留各端口原号。</div>
         </div>
         <!-- 编辑表单（默认隐藏） -->
         <div class="netmanager-form" id="edit_form" style="display:none;border-left:3px solid #f0ad4e;">
@@ -8638,6 +8837,7 @@ setInterval(loadOverview, 30000);
             与 IPv4 对称：外部端口映射到内网主机的 IPv6 地址（ipv6:port）。目标填 IPv4 时自动解析该主机当前公网 IPv6，
             并登记「跟踪锚点」，运营商前缀变化时自动跟随。添加无翻译端口（外部=内部）的 IPv6 映射时，会在下方
             「IPv6 端口放行」区同步生成配套 Allow-IPv6 直连放行规则（随映射自动增删与前缀跟随），无需手动维护。
+            带端口翻译的映射（外部≠内部，如 666→555）由 DNAT 自动放行（ct status dnat accept），不会在下方生成放行规则，属正常现象。
             <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
         </div>
         <table class="netmanager-table" id="ipv6dnat_table">
@@ -11395,7 +11595,7 @@ jobs:
 ### 5.27 .github/workflows/publish-istore.yml
 
 - **用途**：CI：Release 发布后构建 ipk/apk、上传 Release 资产、自动向 istoreos/istore-repo（pending）与 openwrt-app-meta（main）提 PR
-- **规模**：118 行
+- **规模**：119 行
 - **维护要点**：依赖 ISTORE_TOKEN；未配置只构建不提 PR；支持 dry_run/version/release 三个手动入参
 
 ```yaml
@@ -11502,8 +11702,9 @@ jobs:
             echo "::notice::未配置 ISTORE_TOKEN，将跳过自动提 PR"
           fi
 
+      # 仓库变量 ISTORE_AUTO_PR=off 时只构建产物、不提 PR（随时改回或删除变量即恢复）
       - name: 提交 PR 到 iStore（istore-repo + openwrt-app-meta）
-        if: steps.token.outputs.ok == '1' && inputs.dry_run != true
+        if: steps.token.outputs.ok == '1' && inputs.dry_run != true && vars.ISTORE_AUTO_PR != 'off'
         env:
           GH_TOKEN: ${{ secrets.ISTORE_TOKEN }}
         run: |
@@ -11804,7 +12005,7 @@ ls -lh "$OUTFILE"
 ### 5.31 tools/publish_istore.sh
 
 - **用途**：上架 PR 工具：blob→tree(base_tree 取上游 pending/main)→commit→ref→PR，幂等（同 head 有 open PR 则跳过）
-- **规模**：187 行
+- **规模**：267 行
 - **维护要点**：GH_TOKEN 走 ISTORE_TOKEN；DRY_RUN=1 干跑；请求体走 stdin，避免 argv 过长
 
 ```bash
@@ -11941,19 +12142,48 @@ ensure_ref "$OWNER/istore-repo" "$BRANCH" "$COMMIT"
 IPK_PR=$(pr_open "$UP_REPO" "$BRANCH" "pending" \
     "add $PKG $VERSION-r$RELEASE" \
     "$(cat <<EOM
-自动提交：$PKG $VERSION-r$RELEASE
+## 新增应用：网络管理（$PKG）$VERSION-r$RELEASE
+
+**开源仓库**：https://github.com/District1655/luci-app-netmanager （MIT）
+**元数据 PR**：__META_PR__
+
+一站式网络管理插件（由 luci-app-fwmanager 防火墙管理 + luci-app-dnssettings 上网设置合并而来），一个菜单统一管理端口转发、防火墙、访问日志、中国大陆 IP 访问限制、上网方式与双栈 DNS、静态 IP 分配。
+
+### 功能说明
+
+- **系统概览**：防火墙状态、端口统计、网络信息、IPv6 状态（WAN 全局地址 / PD 委派前缀 / LAN 分发地址）、WAN·LAN 双栈 DNS 分开展示
+- **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP / UDP / 双协议、单端口与端口范围；「IPv6 端口放行（直连）」独立展示，自动配套规则随映射增删与前缀跟随
+- **防火墙规则管理**：自定义通信规则增删改 + 常用模板一键应用 + 源 IP / 目的 IP 粒度列
+- **SSH 登录日志**：成功 / 失败记录 + 失败 IP 排行 Top 10 + 自动刷新
+- **端口访问日志**：活跃连接、入站出站计数、拦截统计
+- **IP 过滤**：仅中国大陆 IPv4 / IPv6 访问限制（独立 nft 表 inet netmanager / netmanager6，fw4 reload 不影响，订阅自动更新 + 开机 / WAN 重连自愈）、手动黑名单、手动白名单、放行上级网关
+- **上网设置**：WAN 口上网方式（PPPoE / DHCP / 静态 IP）、LAN 口地址、IPv6 前缀请求与分发模式、WAN 上游 DNS 与 LAN 下发 DNS、dnsmasq 全局转发、WAN 侧加密 DNS（DoH，可自定义上游，全挂自动回退明文）、配置备份与应用
+- **静态 IP 分配**：基于 MAC 绑定 IPv4 / hostid / ip6 / DUID，支持在线客户端一键绑定解绑、冲突检测
+- **设置**：默认目标 IP、整插件配置备份恢复、插件在线更新、运行日志排错、一键卸载
+
+### 界面预览
+
+![界面预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
+
+> 演示图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+
+### 包说明
+
+- 包名：\`$PKG\`，版本 \`$VERSION-r$RELEASE\`，Architecture: all / arch:noarch（纯脚本 + LuCI 页面 + 默认配置，无架构相关二进制）
+- 已同时上传 ipk 与 apk：
+  - \`bin/packages/all/nas_luci/$(basename "$IPK")\`
+  - \`bin/apks/all/nas_luci/$(basename "${APK:-无}")\`
+- 依赖：libc, luci-base, luci-compat, libuci-lua, nftables-json, curl, ca-bundle, jsonfilter
+- 入口：/cgi-bin/luci/admin/netmanager
+- 适配：iStoreOS 25.12+（apk） / iStoreOS 24.10 及 OpenWrt 23.05+（opkg），fw4 + nftables，Lua LuCI
+
+### 提交检查
 
 * [x] 文件已经上传（ipk + apk）
 * [x] 目标分支为 pending
-* [x] 元数据仓库 PR 见 openwrt-app-meta 同名分支
+* [x] 元数据仓库 PR 已提交：__META_PR__
 
-| 项 | 值 |
-| --- | --- |
-| ipk | bin/packages/all/nas_luci/$(basename "$IPK") |
-| apk | bin/apks/all/nas_luci/$(basename "${APK:-无}") |
-| 依赖 | libc, luci-base, luci-compat, nftables-json, curl, ca-bundle, jsonfilter |
-
-由 https://github.com/District1655/luci-app-netmanager 的 Release 自动生成。
+由 https://github.com/District1655/luci-app-netmanager 的 Release v$VERSION 构建提交。
 EOM
 )")
 
@@ -11983,7 +12213,58 @@ ensure_ref "$OWNER/openwrt-app-meta" "$META_BRANCH" "$META_COMMIT"
 
 META_PR=$(pr_open "$UP_META" "$META_BRANCH" "main" \
     "app-meta-$PKG: $VERSION" \
-    "自动更新 $PKG 的软件中心元数据到 $VERSION（PKG_RELEASE=$RELEASE）。\n\n配套运行包 PR：$IPK_PR")
+    "$(cat <<EOM
+## 新增应用：网络管理（NetManager）$VERSION
+
+**开源仓库**：https://github.com/District1655/luci-app-netmanager （MIT）
+**运行包 PR**：$IPK_PR
+
+一站式网络管理插件（由 luci-app-fwmanager 防火墙管理 + luci-app-dnssettings 上网设置合并而来），一个菜单统一管理端口转发、防火墙、访问日志、中国大陆 IP 访问限制、上网方式与双栈 DNS、静态 IP 分配。
+
+### 功能简介
+
+- **系统概览**：防火墙状态、端口统计、网络信息、IPv6 状态（WAN 全局地址 / PD 委派前缀 / LAN 分发地址）、WAN·LAN 双栈 DNS 分开展示
+- **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP / UDP / 双协议、单端口与端口范围；「IPv6 端口放行（直连）」独立展示
+- **防火墙规则管理**：自定义通信规则增删改 + 常用模板一键应用 + 源 IP / 目的 IP 粒度列
+- **SSH 登录日志**：成功 / 失败记录 + 失败 IP 排行 Top 10 + 自动刷新
+- **端口访问日志**：活跃连接、入站出站计数、拦截统计
+- **IP 过滤**：仅中国大陆 IPv4 / IPv6 访问限制、手动黑名单、手动白名单、放行上级网关
+- **上网设置**：WAN 口上网方式（PPPoE / DHCP / 静态 IP）、LAN 口地址、IPv6 前缀与分发、双栈 DNS、dnsmasq 转发、加密 DNS（DoH）、配置备份与应用
+- **静态 IP 分配**：基于 MAC 绑定 IPv4 / hostid / ip6 / DUID，支持一键绑定解绑与冲突检测
+- **设置**：默认目标 IP、整插件配置备份恢复、插件在线更新、运行日志排错、一键卸载
+
+### 界面预览
+
+![界面预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
+
+> 演示图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+
+### 包信息
+
+- 主包：$PKG（版本 $VERSION-r$RELEASE）
+- 元数据包：app-meta-$PKG（本 PR，PKG_RELEASE=$RELEASE）
+- 入口：/cgi-bin/luci/admin/netmanager
+- 应用图标：logo.png（256×256）
+- 官网 / 教程：https://github.com/District1655/luci-app-netmanager
+- 适配：iStoreOS 25.12+（apk） / iStoreOS 24.10 及 OpenWrt 23.05+（opkg），fw4 + nftables
+
+### 兼容性
+
+已在 iStoreOS 24.10 / 25.12（x86_64）实机安装验证；纯脚本包，架构无关。
+EOM
+)")
+
+# 两个 PR 互相引用：元数据 PR 建好后，把运行包 PR 说明里的占位符替换成真实链接
+if [ "$DRY_RUN" != "1" ]; then
+    IPK_NUM=${IPK_PR##*/}
+    CUR_BODY=$(api GET "/repos/$UP_REPO/pulls/$IPK_NUM" | jq -r '.body // ""')
+    NEW_BODY=$(printf '%s' "$CUR_BODY" | sed "s|__META_PR__|$META_PR|g")
+    if [ "$NEW_BODY" != "$CUR_BODY" ]; then
+        api PATCH "/repos/$UP_REPO/pulls/$IPK_NUM" \
+            "$(jq -n --arg d "$NEW_BODY" '{body:$d}')" >/dev/null
+        say "==> 已把元数据 PR 链接回填到运行包 PR #$IPK_NUM"
+    fi
+fi
 
 say ""
 say "istore-repo PR:     $IPK_PR"
@@ -12165,7 +12446,7 @@ if __name__ == "__main__":
 ```make
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.9.6
+PKG_VERSION:=1.9.7
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理
@@ -12639,7 +12920,7 @@ if __name__ == "__main__":
 ### 5.36 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：41 行
+- **规模**：43 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -12651,6 +12932,17 @@ if __name__ == "__main__":
 > `README.md` 只保留「最近三版要点 + 指向本文件的链接」。
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
+
+### v1.9.7 (2026-12-19)
+
+> 主题：修复「范围端口转发不是逐端口对应」——Linux 内核 `dnat to ip:a-b` 会把范围内所有外部端口都转到目标范围的第一个可用端口，现改为逐端口一一对应。
+
+- **根因核实**：`nf_nat` 的端口范围 DNAT 不做偏移映射，而是选目标范围的第一个可用端口；隔离 netns 实测 `51115-51117 → 21115-21117` 三条连接在 conntrack 中目标端口全部是 21115（IPv4 / IPv6 同理）。
+- **范围→范围按顺序逐端口拆分**：`port_add` / `port_edit` 新增 `nm_port_plan` 规划，把 `51115-51117→21115-21117` 展开为 `51115→21115`、`51116→21116`、`51117→21117` 三条独立 DNAT（IPv4 / IPv6 对称），v6track 锚点同步按端口登记。
+- **同范围 / 单端口场景纠正**：外部=内部范围不再写 `dest_port=同范围`（旧写法同样会全转到首端口），改为不写 `dest_port` 保留各端口原号；范围→单端口保持单条；外部单端口却填内部端口范围、或两个范围长度不一致时直接报错拒绝，不再写入坏规则。
+- **存量规则自愈迁移**：新增 `nm_migrate_range_forwards`（`port_list` / `port_add` / `port_edit` / `port_sync_v6` 触发，cron 每 10 分钟兜底），自动拆分旧的「范围→范围」redirect，并迁移 v6track 锚点、清理旧 `Allow-IPv6-<范围>` 残留。
+- **澄清 666→555 在「IPv6 端口放行」列表没有条目**：带端口翻译的映射（外部≠内部）由 fw4 内建 `ct status dnat accept` 自动放行（隔离 netns 实测通过），不会在直连放行区生成配套规则，属正常现象；端口转发页已补充文案说明。
+- **测试**：`tests/shell-unit.sh` 新增 `nm_port_plan` 6 项用例；模拟 UCI 全链路验证迁移 / 新增 / 编辑 / 非法输入不改配置；路由器部署后核对 fw4 / nft 规则与存量条目迁移结果。
 
 ### v1.9.6 (2026-12-06)
 
@@ -12675,15 +12967,6 @@ if __name__ == "__main__":
 - **防火墙规则族同样校验（审查 L1 / L2）**：`rule_add` / `rule_edit` 校验动作、协议、IP 版本、端口、区域名；索引必须是数字且节点存在，未命名规则也能删（此前按 name 判断存在性，未命名规则删不掉，`idx` 传错还会误操作别的规则）。
 - **日志与统计参数收紧（审查 L3 / L5 / L4）**：`ssh_log` / `access_log` 的条数参数强制纯数字并加引号（此前非法值会被 `tail`/`head` 当选项或文件名）；LAN 网段改为按真实掩码计算（`/16`、`/25` 等非 `/24` 网段不再误判归属，静态 IP 绑定校验与入站连接统计同步修正）；日志过滤与备份/恢复工作目录改用 `mktemp`，不再使用可预测的 `/tmp` 固定名。
 - **回归基线入仓**：新增 `tests/`——`shell-unit.sh`（后端校验器 30+ 用例）、`regress-dns.lua`（页签/单按钮/rmempty 13 项）、`smoke-render.lua`（视图无头渲染）、`run.sh`（一键串跑）。全部只读：不写 UCI、不 reload 防火墙，可在生产路由器直接跑。
-
-### v1.9.4 (2026-12-01)
-- **修复页签栏左侧多出一排空白灰框**：v1.9.3 补载 `ui.js` 后，LuCI 的 `L.ui.tabs.init()` 会扫描页面所有 `[data-tab]` 元素当作 CBI 页签面板；页签按钮当时用了 `data-tab`，于是被自动生成一条 `ul.cbi-tabmenu`（5 个 `li`，标题取 `data-tab-title` 为空 → 5 个空白灰块）。改用 `data-pane`（与 IP过滤页一致）后不再被 ui.js 接管。真机无头渲染 + ui.tabs 逻辑复现：旧版生成 1 条 5 项空菜单，新版 0 条。
-- **真正只留一个应用入口**：删除 DoH 节内独立「应用设置」按钮（它只提交 dnssettings + doh_apply，是总「应用配置」的子集），相关文案改为指向页面右上方「应用配置」；全页仅页签栏一个总应用按钮。
-- **修复「导入备份」形同空转**：导入生成 `netmanager-imported-*.tar.gz`，但 `backup_list` 只列 `netmanager-full-*`、`backup_restore`/`backup_delete` 白名单也不含 imported，导致导入后既看不到也恢复/删不掉。三处统一白名单，列表区分「导入」徽标；导入补成员路径预检与同秒防覆盖。
-- **备份批量清理不再误删导入包**：`backup_prune` 原用 `netmanager-*` 通配，会把导入包一并删除；改为只清自建备份，并校验保留数为非负整数。
-- **性能与健壮性**：运行时 DNS 面板的 4 次 `uci get` + 1 次 `cat` 合并为单次 shell 调用（每次渲染少起 4 个进程）；默认值补齐后 `reload` 本 Map cursor，避免首装/升级首屏读到旧快照；补齐值加安全字符集校验，防止 `network` 现值含引号时拼进 shell 被截断。
-- **版本号不再写死**：`tools/bump_version.py` 同步 `istore/app-meta/Makefile` 的 `PKG_VERSION`（此前长期停在 1.8.14）。
-- **真机实测**：导入→列表可见→恢复→删除闭环通过；`backup_prune` 保留导入包；非法文件名/路径穿越被拒；CBI 冒烟展示项与按钮 nil 提交 `uci delete` 调用 0 次；页签模板渲染 5 个 `data-pane`、0 个 `data-tab`；恢复后 DoH/黑白名单/nft/cron/解析全部正常。
 
 
 ```
@@ -12779,7 +13062,7 @@ VERSION=1.8.14 RELEASE=1 OUT=dist bash tools/build_apk.sh
 ### 5.39 .gitignore
 
 - **用途**：忽略构建产物（dist/、ipk/apk、临时 tar.gz）；docs/source-full.md 需要入库，别加进来
-- **规模**：7 行
+- **规模**：10 行
 - **维护要点**：新增构建输出目录时同步补一条
 
 ```text
@@ -12790,6 +13073,9 @@ docs/source_part.md
 *.ipk
 *.apk
 dist/
+# Trae IDE 本地规则、上下文与归档（不入库）
+.trae/
+.trae-context/
 
 
 ```
@@ -12797,13 +13083,13 @@ dist/
 ### 5.40 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：473 行
+- **规模**：480 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.6
+> 版本：v1.9.7
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -13242,7 +13528,14 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.6（2026-12-06）**
+**最近一版：v1.9.7（2026-12-19）**
+
+- **修复范围端口转发不逐端口对应**：内核 `dnat to ip:a-b` 会把范围内所有外部端口都转到目标范围的第一个端口；现在 `51115-51117→21115-21117` 会按顺序拆成 `51115→21115`、`51116→21116`、`51117→21117` 三条独立 DNAT（IPv4/IPv6 对称）
+- **同范围与非法组合处理**：外部=内部范围不再写 `dest_port`（保留各端口原号）；范围→单端口保持单条；外部单端口→内部范围、范围长度不一致直接报错拒绝
+- **存量规则自动迁移**：打开页面 / 新增 / 编辑 / 每 10 分钟同步时，自动把旧的「范围→范围」redirect 拆分成逐端口规则，并迁移 v6track 锚点、清理旧放行残留
+- **说明**：带端口翻译的映射（如 666→555）由 fw4 `ct status dnat accept` 自动放行，不在「IPv6 端口放行」生成配套规则，属正常现象
+
+**v1.9.6（2026-12-06）**
 
 - **订阅规则自愈兜底**：新增 `china_selfheal` + `*/10` cron——订阅规则只在内核内存里，重启即清空；开机重建若失败，此前会一直瘫到手动启用（真机实测瘫约 15 小时）；现在发现「开关开着但规则缺失」10 分钟内自动重建，并写 syslog 留痕（不受 log_enable 限制）
 - **严格跟随开关，保证关得掉**：判定实时读 uci 开关，开关=0 一律不动（哪怕规则缺失）；只重建开关=1 的那一族；判定抽成纯函数 `selfheal_decide`，9 个单测覆盖开/关 × 在/缺全矩阵（关键用例：关+缺失→绝不重建）
