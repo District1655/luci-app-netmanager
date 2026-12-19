@@ -67,21 +67,20 @@ function loadSshLog() {
             }
             if (!current || !line.includes('|')) return;
             const parts = line.split('|');
-            // 【安全】SSH用户名/IP/原因均为外部可控内容，写入前必须转义
-            const t = escapeHtml(parts[0]), u = escapeHtml(parts[1]), ip = escapeHtml(parts[2]);
             if (current === 'success' && parts.length >= 3) {
                 successCount++;
-                successHtml += `<div><span class="log-time">[${t}]</span> <span class="log-success">成功</span> 用户:<b>${u}</b> 来自:<span class="log-ip">${ip}</span></div>`;
+                successHtml += `<div><span class="log-time">[${escapeHtml(parts[0])}]</span> <span class="log-success">成功</span> 用户:<b>${escapeHtml(parts[1])}</b> 来自:<span class="log-ip">${escapeHtml(parts[2])}</span></div>`;
             } else if (current === 'failed' && parts.length >= 4) {
                 failedCount++;
-                failedHtml += `<div><span class="log-time">[${t}]</span> <span class="log-fail">失败</span> 用户:<b>${u}</b> 来自:<span class="log-ip">${ip}</span> 原因:${escapeHtml(parts[3])}</div>`;
+                failedHtml += `<div><span class="log-time">[${escapeHtml(parts[0])}]</span> <span class="log-fail">失败</span> 用户:<b>${escapeHtml(parts[1])}</b> 来自:<span class="log-ip">${escapeHtml(parts[2])}</span> 原因:${escapeHtml(parts[3])}</div>`;
             } else if (current === 'stats' && parts.length >= 2) {
+                const statIp = escapeHtml(parts[0]);
                 const count = parseInt(parts[1]);
                 if (isNaN(count)) return;
                 let risk = '<span class="badge badge-green">低</span>';
                 if (count >= 10) risk = '<span class="badge badge-red">高危</span>';
                 else if (count >= 5) risk = '<span class="badge badge-orange">中危</span>';
-                statsHtml += `<tr><td><span class="log-ip">${ip}</span></td><td><b>${count}</b></td><td>${risk}</td></tr>`;
+                statsHtml += `<tr><td><span class="log-ip">${statIp}</span></td><td><b>${count}</b></td><td>${risk}</td></tr>`;
             }
         });
         document.getElementById('success_count').textContent = successCount;

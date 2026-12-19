@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.10"
+PLUGIN_VERSION="1.9.11"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -9708,7 +9708,7 @@ loadRuleList();
 ### 5.16 files/usr/lib/lua/luci/view/netmanager/ssh_log.htm
 
 - **用途**：SSH 登录日志页：成功/失败记录 + 失败 IP Top10 + 自动刷新
-- **规模**：103 行
+- **规模**：102 行
 - **维护要点**：所有字段写 DOM 前转义（v1.4.4 修存储型 XSS）
 
 ```html
@@ -9781,21 +9781,20 @@ function loadSshLog() {
             }
             if (!current || !line.includes('|')) return;
             const parts = line.split('|');
-            // 【安全】SSH用户名/IP/原因均为外部可控内容，写入前必须转义
-            const t = escapeHtml(parts[0]), u = escapeHtml(parts[1]), ip = escapeHtml(parts[2]);
             if (current === 'success' && parts.length >= 3) {
                 successCount++;
-                successHtml += `<div><span class="log-time">[${t}]</span> <span class="log-success">成功</span> 用户:<b>${u}</b> 来自:<span class="log-ip">${ip}</span></div>`;
+                successHtml += `<div><span class="log-time">[${escapeHtml(parts[0])}]</span> <span class="log-success">成功</span> 用户:<b>${escapeHtml(parts[1])}</b> 来自:<span class="log-ip">${escapeHtml(parts[2])}</span></div>`;
             } else if (current === 'failed' && parts.length >= 4) {
                 failedCount++;
-                failedHtml += `<div><span class="log-time">[${t}]</span> <span class="log-fail">失败</span> 用户:<b>${u}</b> 来自:<span class="log-ip">${ip}</span> 原因:${escapeHtml(parts[3])}</div>`;
+                failedHtml += `<div><span class="log-time">[${escapeHtml(parts[0])}]</span> <span class="log-fail">失败</span> 用户:<b>${escapeHtml(parts[1])}</b> 来自:<span class="log-ip">${escapeHtml(parts[2])}</span> 原因:${escapeHtml(parts[3])}</div>`;
             } else if (current === 'stats' && parts.length >= 2) {
+                const statIp = escapeHtml(parts[0]);
                 const count = parseInt(parts[1]);
                 if (isNaN(count)) return;
                 let risk = '<span class="badge badge-green">低</span>';
                 if (count >= 10) risk = '<span class="badge badge-red">高危</span>';
                 else if (count >= 5) risk = '<span class="badge badge-orange">中危</span>';
-                statsHtml += `<tr><td><span class="log-ip">${ip}</span></td><td><b>${count}</b></td><td>${risk}</td></tr>`;
+                statsHtml += `<tr><td><span class="log-ip">${statIp}</span></td><td><b>${count}</b></td><td>${risk}</td></tr>`;
             }
         });
         document.getElementById('success_count').textContent = successCount;
@@ -12397,7 +12396,7 @@ ls -lh "$OUTFILE"
 ### 5.31 tools/publish_istore.sh
 
 - **用途**：上架 PR 工具：blob→tree(base_tree 取上游 pending/main)→commit→ref→PR，幂等（同 head 有 open PR 则跳过）
-- **规模**：271 行
+- **规模**：267 行
 - **维护要点**：GH_TOKEN 走 ISTORE_TOKEN；DRY_RUN=1 干跑；请求体走 stdin，避免 argv 过长
 
 ```bash
@@ -12555,11 +12554,9 @@ IPK_PR=$(pr_open "$UP_REPO" "$BRANCH" "pending" \
 
 ### 界面预览
 
-![系统概览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-overview.png)
+![功能预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
 
-![端口转发](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-port-forward.png)
-
-> 预览图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+> 预览动图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
 
 ### 包说明
 
@@ -12629,11 +12626,9 @@ META_PR=$(pr_open "$UP_META" "$META_BRANCH" "main" \
 
 ### 界面预览
 
-![系统概览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-overview.png)
+![功能预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
 
-![端口转发](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-port-forward.png)
-
-> 预览图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+> 预览动图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
 
 ### 包信息
 
@@ -12842,7 +12837,7 @@ if __name__ == "__main__":
 ```make
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.9.10
+PKG_VERSION:=1.9.11
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理
@@ -13316,7 +13311,7 @@ if __name__ == "__main__":
 ### 5.36 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：34 行
+- **规模**：33 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -13328,6 +13323,14 @@ if __name__ == "__main__":
 > `README.md` 只保留「最近三版要点 + 指向本文件的链接」。
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
+
+### v1.9.11 (2026-12-19)
+
+> 主题：界面预览统一为一张完整功能页 GIF 动图，并修复 SSH 登录日志失败排行榜 IP 列不显示的问题。
+
+- **界面预览改为单张 GIF**：重新生成 `docs/images/netmanager-demo.gif`，完整演示系统概览、端口转发、规则管理、SSH 登录日志、端口访问日志、IP 过滤与设置页；全部使用示例数据（198.51.100.x / 2001:db8::/32 与示例 MAC），README 与 iStore PR 正文统一引用该动图，移除两张静态预览 PNG。
+- **修复 SSH 失败排行榜 IP 列为空**：后端 `---STATS---` 输出格式为 `IP|次数`，前端此前统一按 `parts[2]` 取 IP 导致排行表格 IP 显示空白；现按分节分别解析，成功/失败记录取 `parts[2]`，排行榜取 `parts[0]` 作为 IP、`parts[1]` 作为次数。
+- **验证**：离线渲染各功能页并生成 GIF；路由器端同步更新后核对核心文件 md5 一致。
 
 ### v1.9.10 (2026-12-19)
 
@@ -13345,15 +13348,6 @@ if __name__ == "__main__":
 - **修复 SSH 登录日志失败排行榜**：dropbear 日志实际为 `from <IP:port>`，旧解析只认 `from IP:port` 导致排行统计恒为空；统一兼容 `from IP:port`、`from <IP:port>` 与 IPv6，过滤 `Exit before auth ... 0 fails` 正常探测/断开噪声，只统计 `Bad password attempt` / `Bad login attempt` / `invalid user` 等真实认证失败，并修复无效用户识别。
 - **文档与预览**：README 界面预览更新为新版系统概览与端口转发示例图（`docs/images/preview-overview.png`、`preview-port-forward.png`），示例数据均为文档专用地址段；功能说明与最近更新日志同步。
 - **验证**：路由器 `tests/shell-unit.sh` **70/70 全部通过**；模拟 dropbear 日志验证失败列表与 Top 10 排行输出正确；端口列表按规则名取计数器与实际 nft 计数一致；离线渲染预览图与真实视图模板一致；最终仓库文件与路由器部署文件 md5 一致。
-
-### v1.9.8 (2026-12-19)
-
-> 主题：范围端口转发在插件里合并成一条逻辑规则显示与管理，底层仍逐端口一一对应；完善范围映射校验与范围级编辑/删除/跟踪。
-
-- **列表合并展示**：端口转发页把 v1.9.7 逐端口拆分的 DNAT 自动合并回「51115-51117 → 21115-21117」一条范围规则显示（IPv4 / IPv6 对称）；同一范围、目标、状态、锚点一致的 TCP 与 UDP 规则也合并为一条「TCP+UDP」显示，命中数累加；不连续端口或偏移不一致的规则不会误合并。
-- **范围级操作**：删除、编辑、设置/取消 IPv6 跟踪锚点都支持按整段范围一次处理（后端 `nm_port_spec_covers` / `nm_proto_overlap` 匹配拆分后的逐端口 redirect、v6track 锚点与 Allow-IPv6 放行规则）；不再需要一条一条管理。
-- **设置校验**：外部范围与内部范围长度必须一致（1-9 → 1-9 允许，1-9 → 1-8 拒绝）；范围 → 单个内部端口允许（1-9 → 5）；单端口 → 内部范围拒绝；前后端同样校验，前端弹窗即时提示，后端仍是权威校验。
-- **文档/测试**：页面提示文案更新；`tests/shell-unit.sh` 新增范围覆盖/协议重叠/1-9→1-9、1-9→5、1-9→1-8 用例；路由器实测新增/编辑（范围→范围、范围→单端口、同范围）/非法输入拒绝/范围删除/范围 v6 跟踪登记与取消均通过。
 
 
 ```
@@ -13470,13 +13464,13 @@ dist/
 ### 5.40 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：462 行
+- **规模**：459 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.10
+> 版本：v1.9.11
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -13488,11 +13482,9 @@ dist/
 
 ## 界面预览
 
-![系统概览](docs/images/preview-overview.png)
+![功能预览](docs/images/netmanager-demo.gif)
 
-![端口转发](docs/images/preview-port-forward.png)
-
-> 预览图使用**示例数据**渲染（文档专用地址段 198.51.100.x / 2001:db8::/32 与公共 DNS），不含任何真实 WAN IP、IPv6 地址、域名或登录信息。依次为：系统概览（按 WAN / LAN 接口分类，含物理网口与上网方式）→ 端口转发（范围规则合并显示、操作按钮单行、命中数自动刷新）。
+> 预览动图使用**示例数据**渲染（文档专用地址段 198.51.100.x / 2001:db8::/32 与示例 MAC），不含任何真实 WAN IP、IPv6 地址、域名或登录信息。动图依次展示：系统概览（按 WAN / LAN 接口分类，含物理网口与上网方式）→ 端口转发（范围规则合并显示、操作按钮单行、命中数自动刷新）→ 规则管理 → SSH 登录日志 → 端口访问日志 → IP 过滤 → 设置。
 
 ## 安装方式速览
 
@@ -13917,7 +13909,12 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.10（2026-12-19）**
+**最近一版：v1.9.11（2026-12-19）**
+
+- **界面预览改为单张 GIF**：重新生成 `docs/images/netmanager-demo.gif`，完整演示系统概览、端口转发、规则管理、SSH 登录日志、端口访问日志、IP 过滤与设置页；README 与 iStore PR 正文统一引用该动图
+- **修复 SSH 失败排行榜 IP 列为空**：后端 `---STATS---` 格式为 `IP|次数`，前端改按分节分别解析，成功/失败记录与失败排行均正常显示
+
+**v1.9.10（2026-12-19）**
 
 - **调整「立即同步」按钮位置**：从 IPv6 端口映射说明文字中移到标题行右侧，与「IPv6 端口映射 (DNAT)」标题齐平对齐；说明文字独占整行，端口转发预览图已同步更新
 
@@ -13926,12 +13923,6 @@ IPv4（每行一个 CIDR）：
 - **系统概览按接口重新整合**：保留顶部状态卡片，WAN / LAN 各一张卡片（上网方式、逻辑接口、物理网口、MAC、IPv4/IPv6、网关、IPv6 出口与默认路由、双栈 DNS），新增物理网口表（角色 / 链路 / 速率 / MAC）与系统信息区
 - **端口转发继续打磨**：表格强制单行不折行、操作按钮不再叠两行；命中数改为按 fw4 规则名精确统计（兼容端口范围、TCP+UDP、IPv6 与直连放行，排除反射规则）并每 5 秒自动刷新
 - **修复 SSH 失败排行榜**：兼容 dropbear `from <IP:port>` 格式与 IPv6，过滤 `Exit before auth ... 0 fails` 正常断开噪声，只统计真实认证失败；README 界面预览图同步更新为新版示例图
-
-**v1.9.8（2026-12-19）**
-
-- **范围端口转发合并展示**：底层仍是逐端口一一对应的 DNAT，插件列表自动合并回「51115-51117 → 21115-21117」一条范围规则；TCP 与 UDP 范围一致时合并显示为「TCP+UDP」，命中数累加，不用一条一条管理
-- **范围级编辑/删除/跟踪**：编辑、删除、IPv6 跟踪锚点均支持按整段范围一次操作，自动覆盖底层拆分的逐端口规则、v6track 锚点与 Allow-IPv6 放行规则
-- **映射校验**：内外范围长度必须一致（1-9 → 1-9 允许，1-9 → 1-8 拒绝）；支持范围 → 单个内部端口；拒绝单端口 → 内部范围；前端即时提示 + 后端权威校验
 
 ## 许可证
 

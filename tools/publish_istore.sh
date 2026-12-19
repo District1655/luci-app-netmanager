@@ -152,11 +152,9 @@ IPK_PR=$(pr_open "$UP_REPO" "$BRANCH" "pending" \
 
 ### 界面预览
 
-![系统概览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-overview.png)
+![功能预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
 
-![端口转发](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-port-forward.png)
-
-> 预览图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+> 预览动图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
 
 ### 包说明
 
@@ -226,11 +224,9 @@ META_PR=$(pr_open "$UP_META" "$META_BRANCH" "main" \
 
 ### 界面预览
 
-![系统概览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-overview.png)
+![功能预览](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/netmanager-demo.gif)
 
-![端口转发](https://raw.githubusercontent.com/District1655/luci-app-netmanager/main/docs/images/preview-port-forward.png)
-
-> 预览图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
+> 预览动图使用示例数据渲染。更多说明见 [README 界面预览](https://github.com/District1655/luci-app-netmanager#界面预览)。
 
 ### 包信息
 
