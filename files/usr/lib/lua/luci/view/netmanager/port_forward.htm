@@ -79,13 +79,15 @@
             <tbody><tr><td colspan="7" class="empty-state">—</td></tr></tbody>
         </table>
         </div>
-        <h3>IPv6 端口映射 (DNAT)</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:20px 0 10px 0;">
+            <h3 style="margin:0;">IPv6 端口映射 (DNAT)</h3>
+            <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
+        </div>
         <div class="text-muted" style="margin-bottom:6px;">
             与 IPv4 对称：外部端口映射到内网主机的 IPv6 地址（ipv6:port）。目标填 IPv4 时自动解析该主机当前公网 IPv6，
             并登记「跟踪锚点」，运营商前缀变化时自动跟随。添加无翻译端口（外部=内部）的 IPv6 映射时，会在下方
             「IPv6 端口放行」区同步生成配套 Allow-IPv6 直连放行规则（随映射自动增删与前缀跟随），无需手动维护。
             带端口翻译的映射（外部≠内部，如 666→555）由 DNAT 自动放行（ct status dnat accept），不会在下方生成放行规则，属正常现象。
-            <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
         </div>
         <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv6dnat_table">

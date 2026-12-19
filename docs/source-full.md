@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.9"
+PLUGIN_VERSION="1.9.10"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -8971,7 +8971,7 @@ setInterval(loadOverview, 30000);
 ### 5.14 files/usr/lib/lua/luci/view/netmanager/port_forward.htm
 
 - **用途**：端口转发管理页：IPv4/IPv6 DNAT 列表 + 「IPv6 端口放行（直连）」区 + 添加/编辑/删除/跟踪
-- **规模**：462 行
+- **规模**：464 行
 - **维护要点**：放行区来源标注（自动配套/自定义）；删除/编辑一律数组下标传参，不传自由文本
 
 ```html
@@ -9056,13 +9056,15 @@ setInterval(loadOverview, 30000);
             <tbody><tr><td colspan="7" class="empty-state">—</td></tr></tbody>
         </table>
         </div>
-        <h3>IPv6 端口映射 (DNAT)</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:20px 0 10px 0;">
+            <h3 style="margin:0;">IPv6 端口映射 (DNAT)</h3>
+            <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
+        </div>
         <div class="text-muted" style="margin-bottom:6px;">
             与 IPv4 对称：外部端口映射到内网主机的 IPv6 地址（ipv6:port）。目标填 IPv4 时自动解析该主机当前公网 IPv6，
             并登记「跟踪锚点」，运营商前缀变化时自动跟随。添加无翻译端口（外部=内部）的 IPv6 映射时，会在下方
             「IPv6 端口放行」区同步生成配套 Allow-IPv6 直连放行规则（随映射自动增删与前缀跟随），无需手动维护。
             带端口翻译的映射（外部≠内部，如 666→555）由 DNAT 自动放行（ct status dnat accept），不会在下方生成放行规则，属正常现象。
-            <button class="btn btn-secondary btn-sm" onclick="syncV6()">立即同步</button>
         </div>
         <div class="nm-table-wrap">
         <table class="netmanager-table" id="ipv6dnat_table">
@@ -12840,7 +12842,7 @@ if __name__ == "__main__":
 ```make
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.9.9
+PKG_VERSION:=1.9.10
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理
@@ -13314,7 +13316,7 @@ if __name__ == "__main__":
 ### 5.36 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：38 行
+- **规模**：34 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -13326,6 +13328,13 @@ if __name__ == "__main__":
 > `README.md` 只保留「最近三版要点 + 指向本文件的链接」。
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
+
+### v1.9.10 (2026-12-19)
+
+> 主题：调整端口转发页「立即同步」按钮位置，与「IPv6 端口映射 (DNAT)」标题同行右对齐，说明文字独占整行更清晰。
+
+- **按钮布局**：将「立即同步」从说明文字末尾移到 IPv6 端口映射标题行右侧，标题与按钮左右对齐，窄屏/宽屏都保持一行；下方说明文字不再被按钮打断。
+- **文档/预览**：同步更新端口转发界面预览图（`docs/images/preview-port-forward.png`）。
 
 ### v1.9.9 (2026-12-19)
 
@@ -13345,17 +13354,6 @@ if __name__ == "__main__":
 - **范围级操作**：删除、编辑、设置/取消 IPv6 跟踪锚点都支持按整段范围一次处理（后端 `nm_port_spec_covers` / `nm_proto_overlap` 匹配拆分后的逐端口 redirect、v6track 锚点与 Allow-IPv6 放行规则）；不再需要一条一条管理。
 - **设置校验**：外部范围与内部范围长度必须一致（1-9 → 1-9 允许，1-9 → 1-8 拒绝）；范围 → 单个内部端口允许（1-9 → 5）；单端口 → 内部范围拒绝；前后端同样校验，前端弹窗即时提示，后端仍是权威校验。
 - **文档/测试**：页面提示文案更新；`tests/shell-unit.sh` 新增范围覆盖/协议重叠/1-9→1-9、1-9→5、1-9→1-8 用例；路由器实测新增/编辑（范围→范围、范围→单端口、同范围）/非法输入拒绝/范围删除/范围 v6 跟踪登记与取消均通过。
-
-### v1.9.7 (2026-12-19)
-
-> 主题：修复「范围端口转发不是逐端口对应」——Linux 内核 `dnat to ip:a-b` 会把范围内所有外部端口都转到目标范围的第一个可用端口，现改为逐端口一一对应。
-
-- **根因核实**：`nf_nat` 的端口范围 DNAT 不做偏移映射，而是选目标范围的第一个可用端口；隔离 netns 实测 `51115-51117 → 21115-21117` 三条连接在 conntrack 中目标端口全部是 21115（IPv4 / IPv6 同理）。
-- **范围→范围按顺序逐端口拆分**：`port_add` / `port_edit` 新增 `nm_port_plan` 规划，把 `51115-51117→21115-21117` 展开为 `51115→21115`、`51116→21116`、`51117→21117` 三条独立 DNAT（IPv4 / IPv6 对称），v6track 锚点同步按端口登记。
-- **同范围 / 单端口场景纠正**：外部=内部范围不再写 `dest_port=同范围`（旧写法同样会全转到首端口），改为不写 `dest_port` 保留各端口原号；范围→单端口保持单条；外部单端口却填内部端口范围、或两个范围长度不一致时直接报错拒绝，不再写入坏规则。
-- **存量规则自愈迁移**：新增 `nm_migrate_range_forwards`（`port_list` / `port_add` / `port_edit` / `port_sync_v6` 触发，cron 每 10 分钟兜底），自动拆分旧的「范围→范围」redirect，并迁移 v6track 锚点、清理旧 `Allow-IPv6-<范围>` 残留。
-- **澄清 666→555 在「IPv6 端口放行」列表没有条目**：带端口翻译的映射（外部≠内部）由 fw4 内建 `ct status dnat accept` 自动放行（隔离 netns 实测通过），不会在直连放行区生成配套规则，属正常现象；端口转发页已补充文案说明。
-- **测试**：`tests/shell-unit.sh` 新增 `nm_port_plan` 6 项用例；模拟 UCI 全链路验证迁移 / 新增 / 编辑 / 非法输入不改配置；路由器部署后核对 fw4 / nft 规则与存量条目迁移结果。
 
 
 ```
@@ -13472,13 +13470,13 @@ dist/
 ### 5.40 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：464 行
+- **规模**：462 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.9
+> 版本：v1.9.10
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -13919,7 +13917,11 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.9（2026-12-19）**
+**最近一版：v1.9.10（2026-12-19）**
+
+- **调整「立即同步」按钮位置**：从 IPv6 端口映射说明文字中移到标题行右侧，与「IPv6 端口映射 (DNAT)」标题齐平对齐；说明文字独占整行，端口转发预览图已同步更新
+
+**v1.9.9（2026-12-19）**
 
 - **系统概览按接口重新整合**：保留顶部状态卡片，WAN / LAN 各一张卡片（上网方式、逻辑接口、物理网口、MAC、IPv4/IPv6、网关、IPv6 出口与默认路由、双栈 DNS），新增物理网口表（角色 / 链路 / 速率 / MAC）与系统信息区
 - **端口转发继续打磨**：表格强制单行不折行、操作按钮不再叠两行；命中数改为按 fw4 规则名精确统计（兼容端口范围、TCP+UDP、IPv6 与直连放行，排除反射规则）并每 5 秒自动刷新
@@ -13931,12 +13933,6 @@ IPv4（每行一个 CIDR）：
 - **范围级编辑/删除/跟踪**：编辑、删除、IPv6 跟踪锚点均支持按整段范围一次操作，自动覆盖底层拆分的逐端口规则、v6track 锚点与 Allow-IPv6 放行规则
 - **映射校验**：内外范围长度必须一致（1-9 → 1-9 允许，1-9 → 1-8 拒绝）；支持范围 → 单个内部端口；拒绝单端口 → 内部范围；前端即时提示 + 后端权威校验
 
-**v1.9.7（2026-12-19）**
-
-- **修复范围端口转发不逐端口对应**：内核 `dnat to ip:a-b` 会把范围内所有外部端口都转到目标范围的第一个端口；现在 `51115-51117→21115-21117` 会按顺序拆成 `51115→21115`、`51116→21116`、`51117→21117` 三条独立 DNAT（IPv4/IPv6 对称）
-- **同范围与非法组合处理**：外部=内部范围不再写 `dest_port`（保留各端口原号）；范围→单端口保持单条；外部单端口→内部范围、范围长度不一致直接报错拒绝
-- **存量规则自动迁移**：打开页面 / 新增 / 编辑 / 每 10 分钟同步时，自动把旧的「范围→范围」redirect 拆分成逐端口规则，并迁移 v6track 锚点、清理旧放行残留
-- **说明**：带端口翻译的映射（如 666→555）由 fw4 `ct status dnat accept` 自动放行，不在「IPv6 端口放行」生成配套规则，属正常现象
 ## 许可证
 
 MIT License
