@@ -54,6 +54,22 @@ want=$(printf 'pair 51115 21115\npair 51116 21116\npair 51117 21117')
 [ "$plan" = "$want" ] && ok "等长范围逐端口一一对应 51115-51117→21115-21117" || ng "范围→范围 输出=$plan"
 nm_port_plan 555 666-668 >/dev/null 2>&1; [ $? -eq 1 ] && ok "拒绝 单端口→内部范围" || ng "单端口→内部范围 应返回 1"
 nm_port_plan 51115-51117 21115-21118 >/dev/null 2>&1; [ $? -eq 2 ] && ok "拒绝 范围长度不一致" || ng "范围长度不一致 应返回 2"
+plan=$(nm_port_plan 1-9 1-9)
+[ "$plan" = "identity 1-9" ] && ok "同大小范围 1-9→1-9 允许" || ng "1-9→1-9 输出=$plan"
+plan=$(nm_port_plan 1-9 5)
+[ "$plan" = "single 1-9 5" ] && ok "大范围→单端口 1-9→5 允许" || ng "1-9→5 输出=$plan"
+nm_port_plan 1-9 1-8 >/dev/null 2>&1; [ $? -eq 2 ] && ok "拒绝 1-9→1-8 长度不一致" || ng "1-9→1-8 应返回 2"
+
+echo "== nm_port_spec_covers / nm_proto_overlap (v1.9.8 范围聚合操作) =="
+expect 0 "范围覆盖范围内单端口"       nm_port_spec_covers 51116 51115-51117
+expect 1 "范围不覆盖范围外端口"       nm_port_spec_covers 51118 51115-51117
+expect 0 "精确范围匹配"               nm_port_spec_covers 51115-51117 51115-51117
+expect 1 "范围不匹配不同范围"         nm_port_spec_covers 51116-51118 51115-51117
+expect 0 "单端口匹配目标单端口"       nm_port_spec_covers 555 555
+expect 0 "协议重叠 tcp→tcpudp"        nm_proto_overlap tcp tcpudp
+expect 0 "协议重叠 tcpudp→udp"        nm_proto_overlap tcpudp udp
+expect 1 "协议不重叠 tcp→udp"         nm_proto_overlap tcp udp
+expect 0 "协议重叠 both→tcp"          nm_proto_overlap both tcp
 
 echo "== nm_valid_port_list =="
 expect 0 "空值=不限"            nm_valid_port_list ''

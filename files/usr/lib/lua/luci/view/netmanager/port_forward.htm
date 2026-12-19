@@ -33,7 +33,7 @@
                 <button class="btn btn-success btn-sm" onclick="addPortForward()">添加</button>
             </div>
             <div class="text-muted" style="margin-top:6px;">默认目标IP: <span id="default_target_display">加载中...</span> | 可在「设置」中修改</div>
-            <div class="text-muted" style="margin-top:4px;">端口范围转范围按顺序逐端口对应（如 51115-51117 → 21115-21117 会拆成 51115→21115、51116→21116、51117→21117 三条映射）；外部与内部填相同范围则保留各端口原号。</div>
+            <div class="text-muted" style="margin-top:4px;">端口范围转范围按顺序逐端口对应（如 51115-51117 → 21115-21117 依次映射到 21115/21116/21117，列表按一条范围规则合并显示）；外部与内部填相同范围则保留各端口原号；支持范围 → 单个内部端口；内部范围长度必须与外部一致（如 1-9 → 1-9 可以，1-9 → 1-8 会被拒绝）。</div>
         </div>
         <!-- 编辑表单（默认隐藏） -->
         <div class="netmanager-form" id="edit_form" style="display:none;border-left:3px solid #f0ad4e;">
@@ -97,11 +97,148 @@
 </div>
 <script>
 const API_URL = '<%=luci.dispatcher.build_url("admin/netmanager/api")%>';
+// 【v1.9.8】端口规格解析 / 映射校验：范围→范围长度必须一致；范围→单端口允许；单端口→范围拒绝
+function parseSinglePortNum(s) { return /^\d+$/.test(String(s || '')) ? parseInt(s, 10) : null; }
+function validatePortMapping(port, dport) {
+    const norm = v => String(v || '').trim().replace(/:/g, '-');
+    const parseSpec = s => {
+        if (!/^\d+(-\d+)?$/.test(s)) return null;
+        const p = s.split('-');
+        const a = parseInt(p[0], 10);
+        const b = p.length > 1 ? parseInt(p[1], 10) : a;
+        if (!(a >= 1 && a <= 65535 && b >= 1 && b <= 65535 && a <= b)) return null;
+        return {a: a, b: b, isRange: p.length > 1};
+    };
+    const epStr = norm(port);
+    if (!epStr) return '请输入外部端口';
+    const ep = parseSpec(epStr);
+    if (!ep) return '外部端口格式无效（应为 8080 或 1000-2000，范围 1-65535）';
+    let ipStr = norm(dport);
+    if (!ipStr) ipStr = epStr;
+    const inn = parseSpec(ipStr);
+    if (!inn) return '内部端口格式无效（应为 8080 或 1000-2000，范围 1-65535）';
+    if (!ep.isRange && inn.isRange) return '外部端口为单个端口时，内部端口不能填端口范围';
+    if (ep.isRange && inn.isRange && (ep.b - ep.a) !== (inn.b - inn.a)) {
+        return '外部端口范围 ' + epStr + ' 与内部端口范围 ' + ipStr + ' 长度不一致，无法按顺序一一对应';
+    }
+    return '';
+}
+function mergedForwardName(row, sp, proto, isV6) {
+    let pr = proto || 'tcp';
+    if (pr === 'both' || pr === 'tcpudp' || pr === 'tcp udp' || pr === 'udp tcp') pr = 'tcpudp';
+    return (isV6 ? 'Forward-v6-' : 'Forward-') + sp + '-' + pr;
+}
+function protoBadgeHtml(proto) {
+    return proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
+}
+// 把 v1.9.7 逐端口拆分的 DNAT 在列表中合并回一条范围规则展示（底层仍逐端口，不改变实际转发）
+function aggregatePortRows(rows, isV6) {
+    const membersMinOrder = mem => mem.reduce((m, x) => Math.min(m, x.order || 0), 1e9);
+    const passthrough = [];
+    const buckets = new Map();
+    rows.forEach(row => {
+        const spNum = parseSinglePortNum(row.sp);
+        const dpNum = parseSinglePortNum(row.dp);
+        if (spNum === null || dpNum === null) {
+            passthrough.push({idx: row.idx, name: row.name, proto: row.proto || 'tcp', sp: row.sp, dip: row.dip || '', dp: row.dp, en: row.en || '1', pkts: row.pkts, anchor: row.anchor || '', v6: isV6, members: [row], order: row.order});
+            return;
+        }
+        const key = [row.proto || 'tcp', row.dip || '', row.en || '1', row.anchor || '', dpNum - spNum].join('\x1f');
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push({row: row, spNum: spNum, dpNum: dpNum});
+    });
+    const logical = passthrough.slice();
+    buckets.forEach(items => {
+        items.sort((a, b) => a.spNum - b.spNum);
+        const emitGroup = group => {
+            if (!group.length) return;
+            if (group.length === 1) {
+                const r = group[0].row;
+                logical.push({idx: r.idx, name: r.name, proto: r.proto || 'tcp', sp: r.sp, dip: r.dip || '', dp: r.dp, en: r.en || '1', pkts: r.pkts, anchor: r.anchor || '', v6: isV6, members: [r], order: r.order});
+                return;
+            }
+            const a = group[0].spNum, b = group[group.length - 1].spNum;
+            const da = group[0].dpNum, db = group[group.length - 1].dpNum;
+            const sp = a + '-' + b;
+            const members = group.map(g => g.row);
+            const sum = group.reduce((s, g) => s + (parseInt(g.row.pkts, 10) || 0), 0);
+            logical.push({
+                idx: members[0].idx,
+                name: mergedForwardName(members[0], sp, members[0].proto || 'tcp', isV6),
+                proto: members[0].proto || 'tcp',
+                sp: sp,
+                dip: members[0].dip || '',
+                dp: da + '-' + db,
+                en: members[0].en || '1',
+                pkts: String(sum),
+                anchor: members[0].anchor || '',
+                v6: isV6,
+                members: members,
+                order: membersMinOrder(members)
+            });
+        };
+        let cur = [];
+        items.forEach(it => {
+            if (!cur.length || it.spNum === cur[cur.length - 1].spNum + 1) {
+                cur.push(it);
+            } else {
+                emitGroup(cur);
+                cur = [it];
+            }
+        });
+        emitGroup(cur);
+    });
+    // TCP 与 UDP 若范围/目标/状态/锚点完全一致，再合并成一条「TCP+UDP」显示
+    const tcpUdpMap = new Map();
+    logical.forEach(r => {
+        const pr = r.proto || 'tcp';
+        if (pr !== 'tcp' && pr !== 'udp') return;
+        const key = [r.sp, r.dp, r.dip || '', r.en || '1', r.anchor || ''].join('\x1f');
+        if (!tcpUdpMap.has(key)) tcpUdpMap.set(key, {tcp: [], udp: []});
+        tcpUdpMap.get(key)[pr].push(r);
+    });
+    const used = new Set();
+    const result = [];
+    logical.forEach(r => {
+        if (used.has(r)) return;
+        const pr = r.proto || 'tcp';
+        if (pr === 'tcp' || pr === 'udp') {
+            const b = tcpUdpMap.get([r.sp, r.dp, r.dip || '', r.en || '1', r.anchor || ''].join('\x1f'));
+            if (b && b.tcp.length === 1 && b.udp.length === 1) {
+                const tr = b.tcp[0], ur = b.udp[0];
+                if (!used.has(tr) && !used.has(ur)) {
+                    used.add(tr); used.add(ur);
+                    const members = tr.members.concat(ur.members);
+                    result.push({
+                        idx: tr.idx,
+                        name: mergedForwardName(tr, tr.sp, 'tcpudp', isV6),
+                        proto: 'tcpudp',
+                        sp: tr.sp,
+                        dip: tr.dip || '',
+                        dp: tr.dp,
+                        en: tr.en || '1',
+                        pkts: String((parseInt(tr.pkts, 10) || 0) + (parseInt(ur.pkts, 10) || 0)),
+                        anchor: tr.anchor || '',
+                        v6: isV6,
+                        members: members,
+                        order: membersMinOrder(members)
+                    });
+                    return;
+                }
+            }
+        }
+        used.add(r);
+        result.push(r);
+    });
+    result.sort((a, b) => (a.order || 0) - (b.order || 0));
+    return result;
+}
 function loadPortList() {
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=port_list'})
     .then(r => r.text()).then(data => {
         const sections = data.split('---');
-        let ipv4Html = '', ipv6dHtml = '', ipv6aHtml = '';
+        let ipv6aHtml = '';
+        const ipv4Rows = [], ipv6dRows = [];
         let currentSection = '';
         // 【安全】行数据存入 JS 数组，onclick 只传纯数字下标，杜绝自由文本注入 onclick
         window.PORT_ROWS = [];
@@ -119,28 +256,16 @@ function loadPortList() {
                 const parts = line.split('|');
                 if (currentSection === 'ipv4' && parts.length >= 8) {
                     const [idx, name, proto, sp, dip, dp, enabled, pkts] = parts;
-                    const status = enabled === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
-                    const protoBadge = proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
-                    // 【安全 v1.4.7 P1-2】delPort 改数组下标传参（escapeHtml 在 onclick 属性上下文
-                    // 可被 &#39; 实体还原绕过，自由文本入 onclick 仍可注入）
-                    const rowId = window.PORT_ROWS.push({sp: sp, proto: proto, dip: dip, dp: dp, v6: false}) - 1;
-                    ipv4Html += `<tr><td>${escapeHtml(name)}</td><td>${protoBadge}</td><td><b>${escapeHtml(sp)}</b></td><td>${escapeHtml(dip)}:${escapeHtml(dp)}</td><td>${escapeHtml(pkts)}</td><td>${status}</td><td><button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
+                    ipv4Rows.push({idx: idx, name: name, proto: proto, sp: sp, dip: dip, dp: dp, en: enabled, pkts: pkts, order: ipv4Rows.length});
                 } else if (currentSection === 'ipv6dnat' && parts.length >= 9) {
                     const [idx, name, proto, sp, enabled, pkts, dip, anchor, dp] = parts;
-                    const status = enabled === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
-                    const protoBadge = proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
-                    const rowId = window.PORT_ROWS.push({sp: sp, proto: proto, dip: dip || '', dp: dp, v6: true, anchor: anchor || ''}) - 1;
-                    const dipCell = dip ? '[' + escapeHtml(dip) + ']:' + escapeHtml(dp) : '<span class="badge badge-red">未设置目标</span>';
-                    const anchorCell = anchor
-                        ? '<span class="badge badge-green">跟随 ' + escapeHtml(anchor) + '</span>'
-                        : '<span class="text-muted">未跟踪</span>';
-                    ipv6dHtml += `<tr><td>${escapeHtml(name)}</td><td>${protoBadge}</td><td><b>${escapeHtml(sp)}</b></td><td>${dipCell}</td><td>${anchorCell}</td><td>${escapeHtml(pkts)}</td><td>${status}</td><td><button class="btn btn-success btn-sm" onclick="trackV6(${rowId})">跟踪</button> <button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
+                    ipv6dRows.push({idx: idx, name: name, proto: proto, sp: sp, dip: dip || '', dp: dp, en: enabled, pkts: pkts, anchor: anchor || '', order: ipv6dRows.length});
                 } else if (currentSection === 'ipv6allow' && parts.length >= 8) {
                     // v1.8.13：IPv6 端口放行区（idx|name|proto|dp|en|pkts|dip|anchor）
                     const [idx, name, proto, dp, en, pkts, dip, anchor] = parts;
                     const auto = (name === 'Allow-IPv6-' + dp + '-' + proto);
                     const status = en === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
-                    const protoBadge = proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
+                    const protoBadge = protoBadgeHtml(proto);
                     const srcBadge = auto ? '<span class="badge badge-blue">自动配套</span>' : '<span class="badge badge-gray">自定义</span>';
                     const aRowId = window.ALLOW_ROWS.push({idx: idx, en: en, auto: auto, name: name}) - 1;
                     const toggleLabel = en === '1' ? '禁用' : '启用';
@@ -149,6 +274,24 @@ function loadPortList() {
                     ipv6aHtml += `<tr><td><b>${escapeHtml(name)}</b></td><td>${protoBadge}</td><td><b>${escapeHtml(dp)}</b></td><td>${dip ? escapeHtml(dip) : '<span class="text-muted">任意</span>'}</td><td>${srcBadge}</td><td>${status}</td><td>${ops}</td></tr>`;
                 }
             });
+        });
+        let ipv4Html = '';
+        aggregatePortRows(ipv4Rows, false).forEach(r => {
+            const status = r.en === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
+            // 【安全 v1.4.7 P1-2】delPort 改数组下标传参（escapeHtml 在 onclick 属性上下文
+            // 可被 &#39; 实体还原绕过，自由文本入 onclick 仍可注入）
+            const rowId = window.PORT_ROWS.push({sp: r.sp, proto: r.proto, dip: r.dip, dp: r.dp, v6: false}) - 1;
+            ipv4Html += `<tr><td>${escapeHtml(r.name)}</td><td>${protoBadgeHtml(r.proto)}</td><td><b>${escapeHtml(r.sp)}</b></td><td>${escapeHtml(r.dip)}:${escapeHtml(r.dp)}</td><td>${escapeHtml(r.pkts)}</td><td>${status}</td><td><button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
+        });
+        let ipv6dHtml = '';
+        aggregatePortRows(ipv6dRows, true).forEach(r => {
+            const status = r.en === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
+            const rowId = window.PORT_ROWS.push({sp: r.sp, proto: r.proto, dip: r.dip || '', dp: r.dp, v6: true, anchor: r.anchor || ''}) - 1;
+            const dipCell = r.dip ? '[' + escapeHtml(r.dip) + ']:' + escapeHtml(r.dp) : '<span class="badge badge-red">未设置目标</span>';
+            const anchorCell = r.anchor
+                ? '<span class="badge badge-green">跟随 ' + escapeHtml(r.anchor) + '</span>'
+                : '<span class="text-muted">未跟踪</span>';
+            ipv6dHtml += `<tr><td>${escapeHtml(r.name)}</td><td>${protoBadgeHtml(r.proto)}</td><td><b>${escapeHtml(r.sp)}</b></td><td>${dipCell}</td><td>${anchorCell}</td><td>${escapeHtml(r.pkts)}</td><td>${status}</td><td><button class="btn btn-success btn-sm" onclick="trackV6(${rowId})">跟踪</button> <button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
         });
         document.querySelector('#ipv4_table tbody').innerHTML = ipv4Html || '<tr><td colspan="7" class="empty-state">暂无规则</td></tr>';
         document.querySelector('#ipv6dnat_table tbody').innerHTML = ipv6dHtml || '<tr><td colspan="8" class="empty-state">暂无规则</td></tr>';
@@ -214,6 +357,8 @@ function addPortForward() {
     const target = document.getElementById('add_target').value.trim();
     const ipver = document.getElementById('add_ipver').value;
     if (!port) { alert('请输入端口号'); return; }
+    const mapErr = validatePortMapping(port, dport);
+    if (mapErr) { alert(mapErr); return; }
     const body = 'action=port_add&port=' + encodeURIComponent(port) + '&dport=' + encodeURIComponent(dport) + '&proto=' + proto + '&target=' + encodeURIComponent(target) + '&ipver=' + ipver;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
     .then(r => r.text()).then(data => {
@@ -251,7 +396,8 @@ function editPort(rowId) {
     document.getElementById('edit_old_proto').value = proto;
     document.getElementById('edit_old_ipver').value = r.v6 ? 'v6' : 'v4';
     document.getElementById('edit_port').value = port;
-    document.getElementById('edit_proto').value = proto;
+    const editProtoVal = (proto === 'tcp' || proto === 'udp') ? proto : 'both';
+    document.getElementById('edit_proto').value = editProtoVal;
     document.getElementById('edit_ipver').value = r.v6 ? 'v6' : 'v4';
     document.getElementById('edit_target').value = target || '';
     document.getElementById('edit_dport').value = dport || '';
@@ -271,6 +417,8 @@ function savePortEdit() {
     const new_target = document.getElementById('edit_target').value.trim();
     const new_ipver = document.getElementById('edit_ipver').value;
     if (!new_port) { alert('请输入新端口号'); return; }
+    const mapErr = validatePortMapping(new_port, new_dport);
+    if (mapErr) { alert(mapErr); return; }
     const body = 'action=port_edit&old_port=' + encodeURIComponent(old_port) + '&old_proto=' + old_proto + '&old_ipver=' + document.getElementById('edit_old_ipver').value + '&new_port=' + encodeURIComponent(new_port) + '&new_dport=' + encodeURIComponent(new_dport) + '&new_proto=' + new_proto + '&new_target=' + encodeURIComponent(new_target) + '&new_ipver=' + new_ipver;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
     .then(r => r.text()).then(data => {

@@ -8,7 +8,7 @@
 ### 5.1 files/usr/sbin/netmanager
 
 - **用途**：后端核心脚本：全部 CLI 子命令（概览/端口转发/规则/日志/备份/上传/在线更新/中国 IPv4·IPv6 过滤/黑名单/卸载）
-- **规模**：5658 行
+- **规模**：5713 行
 - **维护要点**：单文件约 4200 行，v1.5+ 模块化拆分对象。PLUGIN_VERSION 在 L15（唯一权威源）；命令入口行号见 9.1
 
 ```bash
@@ -26,7 +26,7 @@ LOG_FILE="$LOG_DIR/run.log"
 LOG_ENABLED=0
 
 # 在线更新配置：版本号与 GitHub 仓库（发版时同步修改 PLUGIN_VERSION）
-PLUGIN_VERSION="1.9.7"
+PLUGIN_VERSION="1.9.8"
 REPO_OWNER="District1655"
 REPO_NAME="luci-app-netmanager"
 REPO_BASE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}"
@@ -147,6 +147,33 @@ nm_port_plan() {
         i=$((i + 1))
     done
     return 0
+}
+
+# 【v1.9.8】端口规格辅助：支持「范围一条逻辑规则」的删除/编辑/跟踪。
+# 底层仍是逐端口 DNAT（内核端口范围 DNAT 不偏移），列表展示时再合并回范围；
+# 操作时按下方规则匹配：候选端口等于目标规格，或候选是落在目标范围内的单端口。
+nm_port_spec_covers() {
+    local cand="$1" target="$2" ca cb ta tb
+    [ -z "$cand" ] || [ -z "$target" ] && return 1
+    [ "$cand" = "$target" ] && return 0
+    case "$cand$target" in *[!0-9-]*) return 1 ;; esac
+    case "$cand" in *-*) return 1 ;; esac
+    case "$target" in *-*) ;; *) return 1 ;; esac
+    ta="${target%%-*}"; tb="${target#*-}"
+    [ "$cand" -ge "$ta" ] 2>/dev/null && [ "$cand" -le "$tb" ] 2>/dev/null
+}
+
+# 判断两个协议规格是否有交集（兼容 both/tcpudp 与 tcp/udp）
+nm_proto_overlap() {
+    local a b x y
+    case "$1" in both|tcpudp|"") a="tcp udp" ;; *) a="$1" ;; esac
+    case "$2" in both|tcpudp|"") b="tcp udp" ;; *) b="$2" ;; esac
+    for x in $a; do
+        for y in $b; do
+            [ "$x" = "$y" ] && { return 0; }
+        done
+    done
+    return 1
 }
 
 # 端口列表：空 / "*" / 空格或逗号分隔的多个端口规格（每项按 nm_valid_port_spec 校验）
@@ -869,7 +896,7 @@ v6_ensure_allow_rule() {
     uci set "firewall.$_asec.dest_port=$_adp"
     uci set "firewall.$_asec.dest_ip=$_agua"
 }
-# 删除指定端口的配套直连放行规则；$2 为协议列表（空=该端口全部协议）
+# 删除指定端口（或范围）的配套直连放行规则；$2 为协议列表（空=该端口全部协议）
 v6_remove_allow_rule() {
     _rp="$1"; _rprs="$2"
     [ -z "$_rp" ] && return 0
@@ -878,10 +905,16 @@ v6_remove_allow_rule() {
         _rn=$(uci -q get "firewall.@rule[$_ri].name")
         _rpr=$(uci -q get "firewall.@rule[$_ri].proto")
         _hit=0
-        case "$_rn" in Allow-IPv6-${_rp}-*) _hit=1 ;; esac
+        case "$_rn" in
+            Allow-IPv6-*)
+                _rcand="${_rn#Allow-IPv6-}"
+                _rcand="${_rcand%-*}"
+                nm_port_spec_covers "$_rcand" "$_rp" && _hit=1
+                ;;
+        esac
         if [ "$_hit" = "1" ] && [ -n "$_rprs" ]; then
             _hit=0
-            for _m in $_rprs; do proto_match "$_rpr" "$_m" && _hit=1; done
+            for _m in $_rprs; do nm_proto_overlap "$_rpr" "$_m" && _hit=1; done
         fi
         if [ "$_hit" = "1" ]; then
             uci delete "firewall.@rule[$_ri]"
@@ -1230,9 +1263,9 @@ v6_track_remove() {
         tp=$(uci -q get "netmanager.@v6track[$i].port")
         tr=$(uci -q get "netmanager.@v6track[$i].proto")
         hit=0
-        if [ "$tp" = "$port" ]; then
+        if nm_port_spec_covers "$tp" "$port"; then
             for mp in $protos; do
-                proto_match "$tr" "$mp" && hit=1
+                nm_proto_overlap "$tr" "$mp" && hit=1
             done
         fi
         if [ "$hit" = "1" ]; then
@@ -1323,34 +1356,38 @@ cmd_port_edit() {
         *) match_old_protos="$old_proto" ;;
     esac
 
-    # v1.8.10：按族定位旧条目（v4/v6 各自独立的 redirect，互不误伤）。
-    # 旧版按 端口+协议 全局匹配，同端口的 v4/v6 条目会互相覆盖/误删。
-    old_idx=""
+    # v1.9.8：按族定位旧条目；旧端口可为范围（合并展示的拆分规则一次匹配整段）。
+    old_indices=""
+    old_enabled=""
     idx=0
     while uci -q get "firewall.@redirect[$idx]" >/dev/null 2>&1; do
         fam=$(uci -q get "firewall.@redirect[$idx].family")
         sp=$(uci -q get "firewall.@redirect[$idx].src_dport")
         pr=$(uci -q get "firewall.@redirect[$idx].proto")
-        if [ "$sp" = "$old_port" ]; then
+        if nm_port_spec_covers "$sp" "$old_port"; then
             if { [ "$old_ipver" = "v6" ] && [ "$fam" = "ipv6" ]; } || \
                { [ "$old_ipver" != "v6" ] && [ "$fam" != "ipv6" ]; }; then
                 for mp in $match_old_protos; do
-                    if proto_match "$pr" "$mp"; then old_idx="$idx"; break; fi
+                    if nm_proto_overlap "$pr" "$mp"; then
+                        [ -z "$old_enabled" ] && old_enabled=$(uci -q get "firewall.@redirect[$idx].enabled")
+                        old_indices="$idx $old_indices"
+                        break
+                    fi
                 done
             fi
         fi
-        [ -n "$old_idx" ] && break
         idx=$((idx+1))
     done
-    [ -z "$old_idx" ] && { error "未找到旧转发条目: $old_port/$old_proto ($old_ipver)"; exit 1; }
-    old_enabled=$(uci -q get "firewall.@redirect[$old_idx].enabled")
+    [ -z "$old_indices" ] && { error "未找到旧转发条目: $old_port/$old_proto ($old_ipver)"; exit 1; }
 
-    # 旧条目清理：v6 先清配套直连放行规则与跟踪锚点，再删旧 redirect
+    # 旧条目清理：v6 先清配套直连放行规则与跟踪锚点，再删全部旧 redirect（索引降序）
     if [ "$old_ipver" = "v6" ]; then
         v6_remove_allow_rule "$old_port" ""
         v6_track_remove "$old_port" $match_old_protos
     fi
-    uci delete "firewall.@redirect[$old_idx]"
+    for old_idx in $old_indices; do
+        uci delete "firewall.@redirect[$old_idx]"
+    done
 
     # 按映射计划重建（范围→范围会拆成逐端口多条）
     while read -r kind psp pdp; do
@@ -1411,12 +1448,12 @@ cmd_port_del() {
         fam=$(uci -q get firewall.@redirect[$idx].family 2>/dev/null)
         sp=$(uci get firewall.@redirect[$idx].src_dport 2>/dev/null)
         pr=$(uci get firewall.@redirect[$idx].proto 2>/dev/null)
-        if [ "$sp" = "$port" ]; then
+        if nm_port_spec_covers "$sp" "$port"; then
             if { [ "$ipver" = "v6" ] && [ "$fam" = "ipv6" ]; } || \
                { [ "$ipver" = "v4" ] && [ "$fam" != "ipv6" ]; } || \
                [ "$ipver" = "both" ]; then
                 for mp in $match_protos; do
-                    if proto_match "$pr" "$mp"; then
+                    if nm_proto_overlap "$pr" "$mp"; then
                         del_indices="$idx $del_indices"
                         break
                     fi
@@ -1446,9 +1483,9 @@ cmd_port_del() {
             _tp=$(uci -q get "netmanager.@v6track[$_ti].port")
             _tr=$(uci -q get "netmanager.@v6track[$_ti].proto")
             _hit=0
-            if [ "$_tp" = "$port" ]; then
+            if nm_port_spec_covers "$_tp" "$port"; then
                 for mp in $match_protos; do
-                    proto_match "$_tr" "$mp" && _hit=1
+                    nm_proto_overlap "$_tr" "$mp" && _hit=1
                 done
             fi
             if [ "$_hit" = "1" ]; then
@@ -1595,29 +1632,45 @@ v6_lease_by_duid() {
     '
 }
 
-# 登记/取消某条 IPv6 放行规则的目标跟踪
-# 用法: netmanager port_track_v6 <端口> <tcp|udp> <锚点|off>
+# 登记/取消 IPv6 端口映射的目标跟踪（支持范围：自动覆盖拆分的逐端口规则）
+# 用法: netmanager port_track_v6 <端口或范围> <tcp|udp|tcpudp> <锚点|off>
 cmd_port_track_v6() {
-    local port="$1" proto="$2" anchor="$3" i found=0 sec
-    [ -z "$port" ] && { error "用法: netmanager port_track_v6 <端口> <tcp|udp> <锚点IPv4/MAC/主机名|off>"; exit 1; }
+    local port="$1" proto="$2" anchor="$3" idx fam sp pr changed=0
+    local entries="" psp ppr resolved
+    [ -z "$port" ] && { error "用法: netmanager port_track_v6 <端口或范围> <tcp|udp> <锚点IPv4/MAC/主机名|off>"; exit 1; }
     port=$(echo "$port" | sed 's/:/-/g')
     [ -z "$proto" ] && proto="tcp"
 
-    # 找到已存在的跟踪节
-    i=0
-    while uci -q get "netmanager.@v6track[$i]" >/dev/null 2>&1; do
-        if [ "$(uci -q get netmanager.@v6track[$i].port)" = "$port" ] && \
-           [ "$(uci -q get netmanager.@v6track[$i].proto)" = "$proto" ]; then
-            sec="@v6track[$i]"; found=1; break
+    # 找出该端口/范围、协议对应的实际 IPv6 DNAT 条目（范围会命中逐端口拆分规则）
+    idx=0
+    while uci -q get "firewall.@redirect[$idx]" >/dev/null 2>&1; do
+        fam=$(uci -q get "firewall.@redirect[$idx].family")
+        sp=$(uci -q get "firewall.@redirect[$idx].src_dport")
+        pr=$(uci -q get "firewall.@redirect[$idx].proto"); pr="${pr:-tcp}"
+        if [ "$fam" = "ipv6" ] && nm_port_spec_covers "$sp" "$port" && nm_proto_overlap "$pr" "$proto"; then
+            entries="${entries}${sp}|${pr}
+"
         fi
-        i=$((i+1))
+        idx=$((idx+1))
     done
 
     if [ "$anchor" = "off" ] || [ -z "$anchor" ]; then
-        if [ $found -eq 1 ]; then
-            uci delete "netmanager.$sec"
+        local i=0 tp tr hit any=0
+        while uci -q get "netmanager.@v6track[$i]" >/dev/null 2>&1; do
+            tp=$(uci -q get "netmanager.@v6track[$i].port")
+            tr=$(uci -q get "netmanager.@v6track[$i].proto")
+            hit=0
+            if nm_port_spec_covers "$tp" "$port" && nm_proto_overlap "$tr" "$proto"; then hit=1; fi
+            if [ "$hit" = "1" ]; then
+                uci delete "netmanager.@v6track[$i]"
+                any=1; changed=$((changed+1))
+            else
+                i=$((i+1))
+            fi
+        done
+        if [ "$any" = "1" ]; then
             uci commit netmanager
-            info "已取消 $port/$proto 的 IPv6 目标跟踪"
+            info "已取消 $port/$proto 的 IPv6 目标跟踪（$changed 项）"
         else
             info "$port/$proto 未启用跟踪"
         fi
@@ -1625,7 +1678,6 @@ cmd_port_track_v6() {
     fi
 
     # 先验证锚点当前能否解析，避免登记一个无效锚点
-    local resolved
     resolved=$(v6_resolve_target "$anchor")
     if [ -z "$resolved" ]; then
         warn "锚点 $anchor 当前无法解析出公网 IPv6（主机可能离线），仍登记跟踪，待其上线后自动生效"
@@ -1633,16 +1685,19 @@ cmd_port_track_v6() {
         info "锚点 $anchor 当前解析为 $resolved"
     fi
 
-    if [ $found -eq 0 ]; then
-        uci add netmanager v6track >/dev/null
-        sec="@v6track[-1]"
+    # 没有找到匹配 redirect 时按旧行为直接登记请求的端口/协议
+    if [ -z "$entries" ]; then
+        entries="${port}|${proto}
+"
     fi
-    uci set "netmanager.$sec.port=$port"
-    uci set "netmanager.$sec.proto=$proto"
-    uci set "netmanager.$sec.anchor=$anchor"
-    uci set "netmanager.$sec.enabled=1"
+    while IFS='|' read -r psp ppr; do
+        [ -z "$psp" ] && continue
+        nm_v6track_set "$psp" "$ppr" "$anchor" 1
+        info "已登记 $psp/$ppr 跟踪锚点 $anchor"
+    done <<EOF
+$entries
+EOF
     uci commit netmanager
-    info "已登记 $port/$proto 跟踪锚点 $anchor"
     # 立即同步一次
     cmd_port_sync_v6
 }
@@ -8757,7 +8812,7 @@ setInterval(loadOverview, 30000);
 ### 5.14 files/usr/lib/lua/luci/view/netmanager/port_forward.htm
 
 - **用途**：端口转发管理页：IPv4/IPv6 DNAT 列表 + 「IPv6 端口放行（直连）」区 + 添加/编辑/删除/跟踪
-- **规模**：286 行
+- **规模**：434 行
 - **维护要点**：放行区来源标注（自动配套/自定义）；删除/编辑一律数组下标传参，不传自由文本
 
 ```html
@@ -8796,7 +8851,7 @@ setInterval(loadOverview, 30000);
                 <button class="btn btn-success btn-sm" onclick="addPortForward()">添加</button>
             </div>
             <div class="text-muted" style="margin-top:6px;">默认目标IP: <span id="default_target_display">加载中...</span> | 可在「设置」中修改</div>
-            <div class="text-muted" style="margin-top:4px;">端口范围转范围按顺序逐端口对应（如 51115-51117 → 21115-21117 会拆成 51115→21115、51116→21116、51117→21117 三条映射）；外部与内部填相同范围则保留各端口原号。</div>
+            <div class="text-muted" style="margin-top:4px;">端口范围转范围按顺序逐端口对应（如 51115-51117 → 21115-21117 依次映射到 21115/21116/21117，列表按一条范围规则合并显示）；外部与内部填相同范围则保留各端口原号；支持范围 → 单个内部端口；内部范围长度必须与外部一致（如 1-9 → 1-9 可以，1-9 → 1-8 会被拒绝）。</div>
         </div>
         <!-- 编辑表单（默认隐藏） -->
         <div class="netmanager-form" id="edit_form" style="display:none;border-left:3px solid #f0ad4e;">
@@ -8860,11 +8915,148 @@ setInterval(loadOverview, 30000);
 </div>
 <script>
 const API_URL = '<%=luci.dispatcher.build_url("admin/netmanager/api")%>';
+// 【v1.9.8】端口规格解析 / 映射校验：范围→范围长度必须一致；范围→单端口允许；单端口→范围拒绝
+function parseSinglePortNum(s) { return /^\d+$/.test(String(s || '')) ? parseInt(s, 10) : null; }
+function validatePortMapping(port, dport) {
+    const norm = v => String(v || '').trim().replace(/:/g, '-');
+    const parseSpec = s => {
+        if (!/^\d+(-\d+)?$/.test(s)) return null;
+        const p = s.split('-');
+        const a = parseInt(p[0], 10);
+        const b = p.length > 1 ? parseInt(p[1], 10) : a;
+        if (!(a >= 1 && a <= 65535 && b >= 1 && b <= 65535 && a <= b)) return null;
+        return {a: a, b: b, isRange: p.length > 1};
+    };
+    const epStr = norm(port);
+    if (!epStr) return '请输入外部端口';
+    const ep = parseSpec(epStr);
+    if (!ep) return '外部端口格式无效（应为 8080 或 1000-2000，范围 1-65535）';
+    let ipStr = norm(dport);
+    if (!ipStr) ipStr = epStr;
+    const inn = parseSpec(ipStr);
+    if (!inn) return '内部端口格式无效（应为 8080 或 1000-2000，范围 1-65535）';
+    if (!ep.isRange && inn.isRange) return '外部端口为单个端口时，内部端口不能填端口范围';
+    if (ep.isRange && inn.isRange && (ep.b - ep.a) !== (inn.b - inn.a)) {
+        return '外部端口范围 ' + epStr + ' 与内部端口范围 ' + ipStr + ' 长度不一致，无法按顺序一一对应';
+    }
+    return '';
+}
+function mergedForwardName(row, sp, proto, isV6) {
+    let pr = proto || 'tcp';
+    if (pr === 'both' || pr === 'tcpudp' || pr === 'tcp udp' || pr === 'udp tcp') pr = 'tcpudp';
+    return (isV6 ? 'Forward-v6-' : 'Forward-') + sp + '-' + pr;
+}
+function protoBadgeHtml(proto) {
+    return proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
+}
+// 把 v1.9.7 逐端口拆分的 DNAT 在列表中合并回一条范围规则展示（底层仍逐端口，不改变实际转发）
+function aggregatePortRows(rows, isV6) {
+    const membersMinOrder = mem => mem.reduce((m, x) => Math.min(m, x.order || 0), 1e9);
+    const passthrough = [];
+    const buckets = new Map();
+    rows.forEach(row => {
+        const spNum = parseSinglePortNum(row.sp);
+        const dpNum = parseSinglePortNum(row.dp);
+        if (spNum === null || dpNum === null) {
+            passthrough.push({idx: row.idx, name: row.name, proto: row.proto || 'tcp', sp: row.sp, dip: row.dip || '', dp: row.dp, en: row.en || '1', pkts: row.pkts, anchor: row.anchor || '', v6: isV6, members: [row], order: row.order});
+            return;
+        }
+        const key = [row.proto || 'tcp', row.dip || '', row.en || '1', row.anchor || '', dpNum - spNum].join('\x1f');
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push({row: row, spNum: spNum, dpNum: dpNum});
+    });
+    const logical = passthrough.slice();
+    buckets.forEach(items => {
+        items.sort((a, b) => a.spNum - b.spNum);
+        const emitGroup = group => {
+            if (!group.length) return;
+            if (group.length === 1) {
+                const r = group[0].row;
+                logical.push({idx: r.idx, name: r.name, proto: r.proto || 'tcp', sp: r.sp, dip: r.dip || '', dp: r.dp, en: r.en || '1', pkts: r.pkts, anchor: r.anchor || '', v6: isV6, members: [r], order: r.order});
+                return;
+            }
+            const a = group[0].spNum, b = group[group.length - 1].spNum;
+            const da = group[0].dpNum, db = group[group.length - 1].dpNum;
+            const sp = a + '-' + b;
+            const members = group.map(g => g.row);
+            const sum = group.reduce((s, g) => s + (parseInt(g.row.pkts, 10) || 0), 0);
+            logical.push({
+                idx: members[0].idx,
+                name: mergedForwardName(members[0], sp, members[0].proto || 'tcp', isV6),
+                proto: members[0].proto || 'tcp',
+                sp: sp,
+                dip: members[0].dip || '',
+                dp: da + '-' + db,
+                en: members[0].en || '1',
+                pkts: String(sum),
+                anchor: members[0].anchor || '',
+                v6: isV6,
+                members: members,
+                order: membersMinOrder(members)
+            });
+        };
+        let cur = [];
+        items.forEach(it => {
+            if (!cur.length || it.spNum === cur[cur.length - 1].spNum + 1) {
+                cur.push(it);
+            } else {
+                emitGroup(cur);
+                cur = [it];
+            }
+        });
+        emitGroup(cur);
+    });
+    // TCP 与 UDP 若范围/目标/状态/锚点完全一致，再合并成一条「TCP+UDP」显示
+    const tcpUdpMap = new Map();
+    logical.forEach(r => {
+        const pr = r.proto || 'tcp';
+        if (pr !== 'tcp' && pr !== 'udp') return;
+        const key = [r.sp, r.dp, r.dip || '', r.en || '1', r.anchor || ''].join('\x1f');
+        if (!tcpUdpMap.has(key)) tcpUdpMap.set(key, {tcp: [], udp: []});
+        tcpUdpMap.get(key)[pr].push(r);
+    });
+    const used = new Set();
+    const result = [];
+    logical.forEach(r => {
+        if (used.has(r)) return;
+        const pr = r.proto || 'tcp';
+        if (pr === 'tcp' || pr === 'udp') {
+            const b = tcpUdpMap.get([r.sp, r.dp, r.dip || '', r.en || '1', r.anchor || ''].join('\x1f'));
+            if (b && b.tcp.length === 1 && b.udp.length === 1) {
+                const tr = b.tcp[0], ur = b.udp[0];
+                if (!used.has(tr) && !used.has(ur)) {
+                    used.add(tr); used.add(ur);
+                    const members = tr.members.concat(ur.members);
+                    result.push({
+                        idx: tr.idx,
+                        name: mergedForwardName(tr, tr.sp, 'tcpudp', isV6),
+                        proto: 'tcpudp',
+                        sp: tr.sp,
+                        dip: tr.dip || '',
+                        dp: tr.dp,
+                        en: tr.en || '1',
+                        pkts: String((parseInt(tr.pkts, 10) || 0) + (parseInt(ur.pkts, 10) || 0)),
+                        anchor: tr.anchor || '',
+                        v6: isV6,
+                        members: members,
+                        order: membersMinOrder(members)
+                    });
+                    return;
+                }
+            }
+        }
+        used.add(r);
+        result.push(r);
+    });
+    result.sort((a, b) => (a.order || 0) - (b.order || 0));
+    return result;
+}
 function loadPortList() {
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'action=port_list'})
     .then(r => r.text()).then(data => {
         const sections = data.split('---');
-        let ipv4Html = '', ipv6dHtml = '', ipv6aHtml = '';
+        let ipv6aHtml = '';
+        const ipv4Rows = [], ipv6dRows = [];
         let currentSection = '';
         // 【安全】行数据存入 JS 数组，onclick 只传纯数字下标，杜绝自由文本注入 onclick
         window.PORT_ROWS = [];
@@ -8882,28 +9074,16 @@ function loadPortList() {
                 const parts = line.split('|');
                 if (currentSection === 'ipv4' && parts.length >= 8) {
                     const [idx, name, proto, sp, dip, dp, enabled, pkts] = parts;
-                    const status = enabled === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
-                    const protoBadge = proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
-                    // 【安全 v1.4.7 P1-2】delPort 改数组下标传参（escapeHtml 在 onclick 属性上下文
-                    // 可被 &#39; 实体还原绕过，自由文本入 onclick 仍可注入）
-                    const rowId = window.PORT_ROWS.push({sp: sp, proto: proto, dip: dip, dp: dp, v6: false}) - 1;
-                    ipv4Html += `<tr><td>${escapeHtml(name)}</td><td>${protoBadge}</td><td><b>${escapeHtml(sp)}</b></td><td>${escapeHtml(dip)}:${escapeHtml(dp)}</td><td>${escapeHtml(pkts)}</td><td>${status}</td><td><button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
+                    ipv4Rows.push({idx: idx, name: name, proto: proto, sp: sp, dip: dip, dp: dp, en: enabled, pkts: pkts, order: ipv4Rows.length});
                 } else if (currentSection === 'ipv6dnat' && parts.length >= 9) {
                     const [idx, name, proto, sp, enabled, pkts, dip, anchor, dp] = parts;
-                    const status = enabled === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
-                    const protoBadge = proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
-                    const rowId = window.PORT_ROWS.push({sp: sp, proto: proto, dip: dip || '', dp: dp, v6: true, anchor: anchor || ''}) - 1;
-                    const dipCell = dip ? '[' + escapeHtml(dip) + ']:' + escapeHtml(dp) : '<span class="badge badge-red">未设置目标</span>';
-                    const anchorCell = anchor
-                        ? '<span class="badge badge-green">跟随 ' + escapeHtml(anchor) + '</span>'
-                        : '<span class="text-muted">未跟踪</span>';
-                    ipv6dHtml += `<tr><td>${escapeHtml(name)}</td><td>${protoBadge}</td><td><b>${escapeHtml(sp)}</b></td><td>${dipCell}</td><td>${anchorCell}</td><td>${escapeHtml(pkts)}</td><td>${status}</td><td><button class="btn btn-success btn-sm" onclick="trackV6(${rowId})">跟踪</button> <button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
+                    ipv6dRows.push({idx: idx, name: name, proto: proto, sp: sp, dip: dip || '', dp: dp, en: enabled, pkts: pkts, anchor: anchor || '', order: ipv6dRows.length});
                 } else if (currentSection === 'ipv6allow' && parts.length >= 8) {
                     // v1.8.13：IPv6 端口放行区（idx|name|proto|dp|en|pkts|dip|anchor）
                     const [idx, name, proto, dp, en, pkts, dip, anchor] = parts;
                     const auto = (name === 'Allow-IPv6-' + dp + '-' + proto);
                     const status = en === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
-                    const protoBadge = proto === 'tcp' ? '<span class="badge badge-blue">TCP</span>' : proto === 'udp' ? '<span class="badge badge-purple">UDP</span>' : '<span class="badge badge-blue">TCP+UDP</span>';
+                    const protoBadge = protoBadgeHtml(proto);
                     const srcBadge = auto ? '<span class="badge badge-blue">自动配套</span>' : '<span class="badge badge-gray">自定义</span>';
                     const aRowId = window.ALLOW_ROWS.push({idx: idx, en: en, auto: auto, name: name}) - 1;
                     const toggleLabel = en === '1' ? '禁用' : '启用';
@@ -8912,6 +9092,24 @@ function loadPortList() {
                     ipv6aHtml += `<tr><td><b>${escapeHtml(name)}</b></td><td>${protoBadge}</td><td><b>${escapeHtml(dp)}</b></td><td>${dip ? escapeHtml(dip) : '<span class="text-muted">任意</span>'}</td><td>${srcBadge}</td><td>${status}</td><td>${ops}</td></tr>`;
                 }
             });
+        });
+        let ipv4Html = '';
+        aggregatePortRows(ipv4Rows, false).forEach(r => {
+            const status = r.en === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
+            // 【安全 v1.4.7 P1-2】delPort 改数组下标传参（escapeHtml 在 onclick 属性上下文
+            // 可被 &#39; 实体还原绕过，自由文本入 onclick 仍可注入）
+            const rowId = window.PORT_ROWS.push({sp: r.sp, proto: r.proto, dip: r.dip, dp: r.dp, v6: false}) - 1;
+            ipv4Html += `<tr><td>${escapeHtml(r.name)}</td><td>${protoBadgeHtml(r.proto)}</td><td><b>${escapeHtml(r.sp)}</b></td><td>${escapeHtml(r.dip)}:${escapeHtml(r.dp)}</td><td>${escapeHtml(r.pkts)}</td><td>${status}</td><td><button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
+        });
+        let ipv6dHtml = '';
+        aggregatePortRows(ipv6dRows, true).forEach(r => {
+            const status = r.en === '1' ? '<span class="badge badge-green">启用</span>' : '<span class="badge badge-gray">禁用</span>';
+            const rowId = window.PORT_ROWS.push({sp: r.sp, proto: r.proto, dip: r.dip || '', dp: r.dp, v6: true, anchor: r.anchor || ''}) - 1;
+            const dipCell = r.dip ? '[' + escapeHtml(r.dip) + ']:' + escapeHtml(r.dp) : '<span class="badge badge-red">未设置目标</span>';
+            const anchorCell = r.anchor
+                ? '<span class="badge badge-green">跟随 ' + escapeHtml(r.anchor) + '</span>'
+                : '<span class="text-muted">未跟踪</span>';
+            ipv6dHtml += `<tr><td>${escapeHtml(r.name)}</td><td>${protoBadgeHtml(r.proto)}</td><td><b>${escapeHtml(r.sp)}</b></td><td>${dipCell}</td><td>${anchorCell}</td><td>${escapeHtml(r.pkts)}</td><td>${status}</td><td><button class="btn btn-success btn-sm" onclick="trackV6(${rowId})">跟踪</button> <button class="btn btn-primary btn-sm" onclick="editPort(${rowId})">编辑</button> <button class="btn btn-danger btn-sm" onclick="delPort(${rowId})">删除</button></td></tr>`;
         });
         document.querySelector('#ipv4_table tbody').innerHTML = ipv4Html || '<tr><td colspan="7" class="empty-state">暂无规则</td></tr>';
         document.querySelector('#ipv6dnat_table tbody').innerHTML = ipv6dHtml || '<tr><td colspan="8" class="empty-state">暂无规则</td></tr>';
@@ -8977,6 +9175,8 @@ function addPortForward() {
     const target = document.getElementById('add_target').value.trim();
     const ipver = document.getElementById('add_ipver').value;
     if (!port) { alert('请输入端口号'); return; }
+    const mapErr = validatePortMapping(port, dport);
+    if (mapErr) { alert(mapErr); return; }
     const body = 'action=port_add&port=' + encodeURIComponent(port) + '&dport=' + encodeURIComponent(dport) + '&proto=' + proto + '&target=' + encodeURIComponent(target) + '&ipver=' + ipver;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
     .then(r => r.text()).then(data => {
@@ -9014,7 +9214,8 @@ function editPort(rowId) {
     document.getElementById('edit_old_proto').value = proto;
     document.getElementById('edit_old_ipver').value = r.v6 ? 'v6' : 'v4';
     document.getElementById('edit_port').value = port;
-    document.getElementById('edit_proto').value = proto;
+    const editProtoVal = (proto === 'tcp' || proto === 'udp') ? proto : 'both';
+    document.getElementById('edit_proto').value = editProtoVal;
     document.getElementById('edit_ipver').value = r.v6 ? 'v6' : 'v4';
     document.getElementById('edit_target').value = target || '';
     document.getElementById('edit_dport').value = dport || '';
@@ -9034,6 +9235,8 @@ function savePortEdit() {
     const new_target = document.getElementById('edit_target').value.trim();
     const new_ipver = document.getElementById('edit_ipver').value;
     if (!new_port) { alert('请输入新端口号'); return; }
+    const mapErr = validatePortMapping(new_port, new_dport);
+    if (mapErr) { alert(mapErr); return; }
     const body = 'action=port_edit&old_port=' + encodeURIComponent(old_port) + '&old_proto=' + old_proto + '&old_ipver=' + document.getElementById('edit_old_ipver').value + '&new_port=' + encodeURIComponent(new_port) + '&new_dport=' + encodeURIComponent(new_dport) + '&new_proto=' + new_proto + '&new_target=' + encodeURIComponent(new_target) + '&new_ipver=' + new_ipver;
     nmFetch({method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body})
     .then(r => r.text()).then(data => {
@@ -12446,7 +12649,7 @@ if __name__ == "__main__":
 ```make
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=1.9.7
+PKG_VERSION:=1.9.8
 PKG_RELEASE:=1
 
 META_TITLE:=网络管理
@@ -12920,7 +13123,7 @@ if __name__ == "__main__":
 ### 5.36 docs/CHANGELOG.md
 
 - **用途**：最近 3 个版本的更新日志（更早版本在 docs/CHANGELOG-archive.md），GitHub Release body 的来源
-- **规模**：43 行
+- **规模**：38 行
 - **维护要点**：段落标题必须保持 `### vX.Y.Z (日期)`（build.yml 的 awk 按此匹配）；每版在顶部新增小节，CI 自动裁剪
 
 ```markdown
@@ -12932,6 +13135,15 @@ if __name__ == "__main__":
 > `README.md` 只保留「最近三版要点 + 指向本文件的链接」。
 
 > **2026-11-26 工程更新（版本号不变，交付形态与 CI 变更）**：新增 ipk/apk 双格式打包（`tools/`）、iStore 软件中心上架元数据（`istore/app-meta/`）、Release 后自动构建并提 PR 到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta` 的流水线（`.github/workflows/publish-istore.yml`）；README 安装章节按 apk/opkg 双体系重写。
+
+### v1.9.8 (2026-12-19)
+
+> 主题：范围端口转发在插件里合并成一条逻辑规则显示与管理，底层仍逐端口一一对应；完善范围映射校验与范围级编辑/删除/跟踪。
+
+- **列表合并展示**：端口转发页把 v1.9.7 逐端口拆分的 DNAT 自动合并回「51115-51117 → 21115-21117」一条范围规则显示（IPv4 / IPv6 对称）；同一范围、目标、状态、锚点一致的 TCP 与 UDP 规则也合并为一条「TCP+UDP」显示，命中数累加；不连续端口或偏移不一致的规则不会误合并。
+- **范围级操作**：删除、编辑、设置/取消 IPv6 跟踪锚点都支持按整段范围一次处理（后端 `nm_port_spec_covers` / `nm_proto_overlap` 匹配拆分后的逐端口 redirect、v6track 锚点与 Allow-IPv6 放行规则）；不再需要一条一条管理。
+- **设置校验**：外部范围与内部范围长度必须一致（1-9 → 1-9 允许，1-9 → 1-8 拒绝）；范围 → 单个内部端口允许（1-9 → 5）；单端口 → 内部范围拒绝；前后端同样校验，前端弹窗即时提示，后端仍是权威校验。
+- **文档/测试**：页面提示文案更新；`tests/shell-unit.sh` 新增范围覆盖/协议重叠/1-9→1-9、1-9→5、1-9→1-8 用例；路由器实测新增/编辑（范围→范围、范围→单端口、同范围）/非法输入拒绝/范围删除/范围 v6 跟踪登记与取消均通过。
 
 ### v1.9.7 (2026-12-19)
 
@@ -12953,20 +13165,6 @@ if __name__ == "__main__":
 - **设备侧临时兜底自动迁移**：v1.9.5 时期曾在真机手工挂过临时 `selfheal.sh` + cron；本版自动识别并清理（脚本按内容标记识别，防误删同名用户文件），换成内置实现。cron 行尾标记含 `netmanager china_filter` 但不含 `china_filter update`：卸载按前缀统一清理、disable 的 `china_cron_remove` 不会误删——两种行为均有单测守护。
 - **全路径幂等补建**：install.sh、`china_filter boot`、v4/v6 enable 均补建自愈 cron；ipk/apk 安装钩子经 boot 路径同样覆盖。仅 v6 缺失时只调 `china6_filter boot`，不打扰健康的 v4。
 - **真机验证（iStoreOS 25.12 x86_64）**：base64 无损部署，md5 与仓库一致；`sh -n` 通过；后端单测 **52/52**（9 条自愈判定矩阵 + 2 条 cron 标记兼容 + 2 条 uci 节路径防回归 + 原有 39）、前端回归 **13 项 FAILS=0**、模板冒烟通过。迁移实测：临时 `selfheal.sh` 与其 cron 被自动清除、内置 `*/10 china_selfheal` cron 就位（恰 1 条）；健康态空跑 rc=0 无误动作、无 syslog 误报；开关 1/1、v4/v6 规则链 1/1、`/etc/config/firewall` md5 不变、8 个 v6track 锚点、4 张 nft 表均与部署前一致。
-
-### v1.9.5 (2026-12-01)
-
-> 主题：按《项目审查报告》逐项整改——把"能被写坏/被误覆盖/被静默绕过"的地方全部堵上，并加一道只读回归基线。
-
-- **端口转发全字段校验（审查 M1）**：新增 端口规格 / 端口列表 / 转发目标 三个校验器。外部端口与内部端口统一走 `1-65535`、区间端点递增、拒绝 `*-*-*`；目标拒绝 `*`、网段前缀与路径分隔符，IPv4 走数值校验、IPv6 走结构校验、MAC 走格式校验、主机名限安全字符集。此前任意字符串都能落盘，坏值会让 `fw4 reload` 整体失败——连带本次及之后所有防火墙改动一起丢掉。
-- **编辑/删除 v6 转发时同步清理跟踪锚点（审查 M2 / L6）**：`port_edit` 改端口或改协议后，旧锚点会变成"孤儿"（仍指向旧端口、每 5 分钟按打卡前缀改写一个不存在的映射）；现按「旧端口 + 旧协议」双条件删除，新增目标为字面 IPv6 时也清掉同名新锚点。锚点生命周期与规则生命周期对齐。
-- **恢复备份前先核验快照内容，不做静默覆盖（审查 P1 / L8）**：`backup_restore` 先列包内成员并读出 `netmanager` 配置，统计"快照里有几个配置文件 / 几个 v6 锚点 / 有没有 settings 节"，与当前状态对比；会丢配置或丢锚点时返回 `[NEED_CONFIRM]` 并拒绝执行，页面二次确认后带 `force=1` 才真正恢复，同时把"拒绝/强制"都写进审计。恢复前的自动备份移到守卫之后，不再白跑一次。
-- **销毁性操作留痕（审查 L7）**：新增 `/root/netmanager-audit/audit.log`（独立于 `log_enable`、超 256KB 自动留最近 200 行），记录 卸载 / 恢复(含 force) / 删除备份 / 导入备份 / 批量清理，含时间、动作、参数、结果。
-- **中国 IP 列表纯化提到数值层（审查 M4）**：IPv4 校验每段 ≤255、前缀 ≤32、拒绝前导零；IPv6 校验组数、`::` 次数、每组 ≤4 位、前缀 ≤128。旧版只做字符集匹配，`999.1.1.1/99` 能进集合——`modern` 模式整批失败，`compat` 模式逐行回退时坏行被跳过，得到一个"缺段但仍生效"的集合，把缺段内的国内地址当境外丢掉。
-- **compat 回退改为 fail-closed（审查 M3）**：整批加载失败后逐行回退，只要有一行失败就判定整体失败并中止应用（与 `modern` 一致），不再"少几条也照样下发"。
-- **防火墙规则族同样校验（审查 L1 / L2）**：`rule_add` / `rule_edit` 校验动作、协议、IP 版本、端口、区域名；索引必须是数字且节点存在，未命名规则也能删（此前按 name 判断存在性，未命名规则删不掉，`idx` 传错还会误操作别的规则）。
-- **日志与统计参数收紧（审查 L3 / L5 / L4）**：`ssh_log` / `access_log` 的条数参数强制纯数字并加引号（此前非法值会被 `tail`/`head` 当选项或文件名）；LAN 网段改为按真实掩码计算（`/16`、`/25` 等非 `/24` 网段不再误判归属，静态 IP 绑定校验与入站连接统计同步修正）；日志过滤与备份/恢复工作目录改用 `mktemp`，不再使用可预测的 `/tmp` 固定名。
-- **回归基线入仓**：新增 `tests/`——`shell-unit.sh`（后端校验器 30+ 用例）、`regress-dns.lua`（页签/单按钮/rmempty 13 项）、`smoke-render.lua`（视图无头渲染）、`run.sh`（一键串跑）。全部只读：不写 UCI、不 reload 防火墙，可在生产路由器直接跑。
 
 
 ```
@@ -13083,13 +13281,13 @@ dist/
 ### 5.40 README.md
 
 - **用途**：用户文档：功能 / 安装（apk·ipk·脚本三路）/ CLI / 配置说明 / 构建与发版 / 更新日志
-- **规模**：480 行
+- **规模**：486 行
 - **维护要点**：L3 版本号是 build.yml 的 tag 提取源（登记处 12）；更新日志已迁到 docs/CHANGELOG.md（只留最近 3 版，更早见 docs/CHANGELOG-archive.md），本文件只留最近三版摘要
 
 ````markdown
 # 网络管理插件 (luci-app-netmanager)
 
-> 版本：v1.9.7
+> 版本：v1.9.8
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
@@ -13124,7 +13322,7 @@ dist/
 ### 防火墙管理（原 luci-app-fwmanager）
 
 1. **系统概览**：防火墙状态 / 端口统计 / 网络信息 / 快捷操作；IPv6 状态区展示 WAN 全局地址（含完整前缀长度）、PD 委派前缀（按 DHCPv6-PD 实际长度）、LAN 分发地址；DNS 区按「WAN 上游 / LAN 下发」× 「IPv4 / IPv6」四行分开显示，不再混成一串
-2. **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP/UDP/双协议、单端口与端口范围；「IPv6 端口放行（直连）」区独立展示直连放行规则（转发是转发，放行是放行），自动配套规则随映射增删与前缀跟随，支持启用/禁用
+2. **端口转发管理**：IPv4 / IPv6 DNAT 端口映射统一管理，支持 TCP/UDP/双协议、单端口与端口范围（范围→范围按顺序逐端口对应，列表合并为一条范围规则显示并支持范围级编辑/删除/跟踪；支持范围→单端口，拒绝内外范围长度不一致或单端口→范围）；「IPv6 端口放行（直连）」区独立展示直连放行规则（转发是转发，放行是放行），自动配套规则随映射增删与前缀跟随，支持启用/禁用
 3. **防火墙规则管理**：自定义通信规则增删改 + 常用模板一键应用 + 源IP/目的IP 粒度列；IPv6 端口放行规则不在此页（归端口转发页「IPv6 端口放行」区）
 4. **SSH 登录日志**：成功/失败记录 + 失败 IP 排行 Top 10 + 自动刷新
 5. **端口访问日志**：活跃连接 / 入站出站计数 / 拦截统计
@@ -13528,7 +13726,13 @@ IPv4（每行一个 CIDR）：
 
 **更新日志固定保留最近 3 版**：完整记录在 **[`docs/CHANGELOG.md`](docs/CHANGELOG.md)**，更早的版本自动归档到 **[`docs/CHANGELOG-archive.md`](docs/CHANGELOG-archive.md)**。`build.yml` 从 CHANGELOG 提取当前版本段落作为 Release body，**Release 页只放本次更新说明**（功能清单、安装方法、命令行用法统一回本 README 看）。
 
-**最近一版：v1.9.7（2026-12-19）**
+**最近一版：v1.9.8（2026-12-19）**
+
+- **范围端口转发合并展示**：底层仍是逐端口一一对应的 DNAT，插件列表自动合并回「51115-51117 → 21115-21117」一条范围规则；TCP 与 UDP 范围一致时合并显示为「TCP+UDP」，命中数累加，不用一条一条管理
+- **范围级编辑/删除/跟踪**：编辑、删除、IPv6 跟踪锚点均支持按整段范围一次操作，自动覆盖底层拆分的逐端口规则、v6track 锚点与 Allow-IPv6 放行规则
+- **映射校验**：内外范围长度必须一致（1-9 → 1-9 允许，1-9 → 1-8 拒绝）；支持范围 → 单个内部端口；拒绝单端口 → 内部范围；前端即时提示 + 后端权威校验
+
+**v1.9.7（2026-12-19）**
 
 - **修复范围端口转发不逐端口对应**：内核 `dnat to ip:a-b` 会把范围内所有外部端口都转到目标范围的第一个端口；现在 `51115-51117→21115-21117` 会按顺序拆成 `51115→21115`、`51116→21116`、`51117→21117` 三条独立 DNAT（IPv4/IPv6 对称）
 - **同范围与非法组合处理**：外部=内部范围不再写 `dest_port`（保留各端口原号）；范围→单端口保持单条；外部单端口→内部范围、范围长度不一致直接报错拒绝
