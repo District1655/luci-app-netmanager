@@ -142,13 +142,15 @@ fi
 
 extract_updates() { # prev_ver：空则只取当前版；否则取到 prev（不含）为止的全部段落
     awk -v prev="$1" '
+        FNR == 1 && NR > 1 { skip = 1 }   # 跨到下一个文件（归档）时先跳过文件头说明，等下一个 ### 标题
         /^### v[0-9]/ {
+            skip = 0
             v = $2; sub(/^v/, "", v)
             if (prev != "" && v == prev) exit
             if (prev == "" && started) exit
             started = 1
         }
-        started { print }
+        started && !skip { print }
     ' docs/CHANGELOG.md docs/CHANGELOG-archive.md
 }
 UPDATES=$(extract_updates "$PREV_VER")
