@@ -4,7 +4,7 @@
 >
 > 适配：iStoreOS 25.12+（apk）/ iStoreOS 24.10 及 OpenWrt 23.05+（opkg / ipk），fw4 + nftables，Lua LuCI
 >
-> 交付：**apk / ipk 双格式** + iStore 收录材料（已向上游提交 PR，**待官方合并**）+ `tar.gz` 一键脚本兜底
+> 交付：**apk / ipk 双格式** + **已上架 iStore 软件中心**（搜索「网络管理 / netmanager」一键安装）+ `tar.gz` 一键脚本兜底
 >
 > 由 **luci-app-fwmanager**（防火墙管理）与 **luci-app-dnssettings**（上网设置）合并而成的网络管理一体化 LuCI 插件。
 
@@ -20,7 +20,7 @@
 
 | 系统 | 包格式 | 安装方式 |
 |------|--------|----------|
-| iStoreOS 25.12+（apk-tools，无 opkg） | `.apk` | 下载 Release 里的 `.apk` 后 `apk add --allow-untrusted luci-app-netmanager-<ver>-r<rel>.apk`（收录 PR 合并后才可在软件中心直接搜「网络管理」安装） |
+| iStoreOS 25.12+（apk-tools，无 opkg） | `.apk` | 推荐直接在 **iStore → 软件中心** 搜索「网络管理」一键安装；也可下载 Release 里的 `.apk` 后 `apk add --allow-untrusted luci-app-netmanager-<ver>-r<rel>.apk` |
 | iStoreOS 24.10 / OpenWrt 23.05–24.10（opkg） | `.ipk` | `opkg install luci-app-netmanager_<ver>-r<rel>_all.ipk` |
 | 任意（含未适配架构 / 开发机） | `.tar.gz` | 解压后 `sh install.sh` 脚本安装 |
 
@@ -131,11 +131,11 @@ luci-app-netmanager/
 
 > 早期说法「iStoreOS 的 `/usr/bin` 只读所以装不了 ipk」已作废。实测真因是 **iStoreOS 25.12 起换成 apk-tools（系统里没有 opkg）**：25.12+ 只能装 apk，24.10 及更早装 ipk。两种包都由 CI 自动产出。
 
-### 方式一：iStore 软件中心（iStoreOS 25.12+）
+### 方式一：iStore 软件中心（推荐，iStoreOS 25.12+）
 
-本插件已按 iStore 收录规范打包（纯 `all` 架构，落 `nas_luci` feed），并向上游提交了收录 PR（`istoreos/istore-repo`、`istoreos/openwrt-app-meta`）。官方合并后即可在 **iStore → 软件中心** 搜索「网络管理 / netmanager」一键安装，卡片图标与简介来自 `istore/app-meta/`。
+本插件**已正式上架 iStore 软件中心**（纯 `all` 架构，落 `nas_luci` feed，收录 PR 已合并到 `istoreos/istore-repo` 与 `istoreos/openwrt-app-meta`）。打开 **iStore → 软件中心**，搜索「网络管理 / netmanager」即可一键安装，卡片图标与简介来自 `istore/app-meta/`。
 
-在官方合并前，等价做法是手动安装 apk（见方式二）。
+> 软件中心里的版本随上游仓库同步；想手动控制版本，或使用 iStoreOS 24.10 / OpenWrt 系统，走方式二命令行安装。
 
 ### 方式二：命令行安装包（推荐，可控版本）
 
