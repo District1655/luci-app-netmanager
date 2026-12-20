@@ -121,6 +121,39 @@ if [ -n "$OLD_LIST" ]; then
     ENTRIES=$(echo "$ENTRIES" | jq --argjson d "$DEL" '. + $d')
 fi
 
+# 识别商店（上游 pending）当前在售版本，并抽取自该版本之后的全部 CHANGELOG 段落作为 PR 更新说明
+STORE_VER=$(printf '%s\n' "$OLD_LIST" | sed -n "s|.*/${PKG}[_-]\([0-9][0-9.]*\)-r[0-9].*|\1|p" | head -1)
+if [ -n "$STORE_VER" ]; then
+    PR_VERB=update
+    PR_HEADING="更新应用"
+    if [ "$STORE_VER" = "$VERSION" ]; then
+        PREV_VER=""
+        PR_FROM="**商店当前版本**：\`$VERSION-r$RELEASE\`（同版本重发，以下为本版说明）"
+    else
+        PREV_VER="$STORE_VER"
+        PR_FROM="**商店上一版**：\`$STORE_VER\` → 本次 \`$VERSION-r$RELEASE\`（含期间全部修复与更新）"
+    fi
+else
+    PR_VERB=add
+    PR_HEADING="新增应用"
+    PREV_VER=""
+    PR_FROM="**本版说明**"
+fi
+
+extract_updates() { # prev_ver：空则只取当前版；否则取到 prev（不含）为止的全部段落
+    awk -v prev="$1" '
+        /^### v[0-9]/ {
+            v = $2; sub(/^v/, "", v)
+            if (prev != "" && v == prev) exit
+            if (prev == "" && started) exit
+            started = 1
+        }
+        started { print }
+    ' docs/CHANGELOG.md docs/CHANGELOG-archive.md
+}
+UPDATES=$(extract_updates "$PREV_VER")
+[ -n "$UPDATES" ] || UPDATES=$(extract_updates "")
+
 TREE=$(api POST "/repos/$OWNER/istore-repo/git/trees" \
     "$(jq -n --arg bt "$PEND_TREE" --argjson t "$ENTRIES" '{base_tree:$bt,tree:$t}')" | jqv .sha)
 COMMIT=$(api POST "/repos/$OWNER/istore-repo/git/commits" \
@@ -129,14 +162,19 @@ COMMIT=$(api POST "/repos/$OWNER/istore-repo/git/commits" \
 ensure_ref "$OWNER/istore-repo" "$BRANCH" "$COMMIT"
 
 IPK_PR=$(pr_open "$UP_REPO" "$BRANCH" "pending" \
-    "add $PKG $VERSION-r$RELEASE" \
+    "$PR_VERB $PKG $VERSION-r$RELEASE" \
     "$(cat <<EOM
-## 新增应用：网络管理（$PKG）$VERSION-r$RELEASE
+## $PR_HEADING：网络管理（$PKG）$VERSION-r$RELEASE
 
 **开源仓库**：https://github.com/District1655/luci-app-netmanager （MIT）
 **元数据 PR**：__META_PR__
+$PR_FROM
 
 一站式网络管理插件（由 luci-app-fwmanager 防火墙管理 + luci-app-dnssettings 上网设置合并而来），一个菜单统一管理端口转发、防火墙、访问日志、中国大陆 IP 访问限制、上网方式与双栈 DNS、静态 IP 分配。
+
+### 本次更新内容
+
+$UPDATES
 
 ### 功能说明
 
@@ -203,12 +241,17 @@ ensure_ref "$OWNER/openwrt-app-meta" "$META_BRANCH" "$META_COMMIT"
 META_PR=$(pr_open "$UP_META" "$META_BRANCH" "main" \
     "app-meta-$PKG: $VERSION" \
     "$(cat <<EOM
-## 新增应用：网络管理（NetManager）$VERSION
+## $PR_HEADING：网络管理（NetManager）$VERSION
 
 **开源仓库**：https://github.com/District1655/luci-app-netmanager （MIT）
 **运行包 PR**：$IPK_PR
+$PR_FROM
 
 一站式网络管理插件（由 luci-app-fwmanager 防火墙管理 + luci-app-dnssettings 上网设置合并而来），一个菜单统一管理端口转发、防火墙、访问日志、中国大陆 IP 访问限制、上网方式与双栈 DNS、静态 IP 分配。
+
+### 本次更新内容
+
+$UPDATES
 
 ### 功能简介
 
